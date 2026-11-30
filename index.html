@@ -60,6 +60,18 @@
   .marks button{font-size:12px;padding:4px 8px}
   .note{font-size:12px;color:var(--muted);margin-top:10px}
   kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:11px}
+  /* Merge */
+  #merger .box{width:min(720px,100%)}
+  .m-item{display:flex;align-items:center;gap:10px;padding:8px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+  .m-num{width:20px;text-align:center;color:var(--muted);font-weight:700;flex:none}
+  .m-thumb{width:96px;aspect-ratio:16/9;background:#000 center/contain no-repeat;border-radius:4px;flex:none}
+  .m-info{flex:1;min-width:0}
+  .m-info .title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .m-info .meta{font-size:12px;color:var(--muted)}
+  .m-item button{padding:5px 10px;flex:none}
+  #mAdd{flex:1;min-width:0}
+  #mName{width:100%}
+  @media (max-width:600px){ .m-thumb{display:none} }
   /* Trim editor */
   .ed-video-wrap{position:relative;background:#000;border-radius:8px;overflow:hidden}
   .ed-video-wrap video{width:100%;max-height:55vh;display:block;background:#000;cursor:pointer}
@@ -167,7 +179,10 @@
   </section>
 
   <section>
-    <h2>Recordings</h2>
+    <div class="row" style="justify-content:space-between;margin-bottom:12px">
+      <h2 style="margin:0">Recordings</h2>
+      <button id="btnMerge" title="Join recordings into one">⧉ Merge recordings</button>
+    </div>
     <div id="library"></div>
   </section>
 </main>
@@ -191,6 +206,32 @@
     </div>
     <video id="pVideo" controls playsinline></video>
     <div class="marks" id="playerMarks"></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="merger">
+  <div class="box">
+    <div class="row" style="margin-bottom:6px">
+      <strong style="flex:1">⧉ Merge recordings</strong>
+      <button data-m="close">✕ Cancel</button>
+    </div>
+    <p class="note" style="margin:0 0 12px">The recordings play one after another in this order. Use ↑ ↓ to reorder.</p>
+    <div id="mList"></div>
+    <div class="row" style="margin-top:4px">
+      <select id="mAdd"></select>
+      <button data-m="add" id="mAddBtn">+ Add to list</button>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <label class="f" style="flex:1">Name of the merged recording <input type="text" id="mName" maxlength="120"></label>
+    </div>
+    <div class="row" style="margin-top:12px;justify-content:space-between">
+      <span class="stat" id="mTotal"></span>
+      <label class="chk"><input type="checkbox" id="mDelete"> Delete the originals after merging</label>
+    </div>
+    <div class="row" style="margin-top:12px;justify-content:flex-end">
+      <span class="stat" id="mStatus"></span>
+      <button class="primary" data-m="save" id="mSave">Merge</button>
+    </div>
   </div>
 </div>
 
@@ -241,7 +282,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.2.0';
+const BUILD_VERSION = '1.3.0';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -563,6 +604,7 @@ $('btnStart').addEventListener('click', startRecording);
 async function renderLibrary(){
   const recs = (await allRecs()).filter(r => r.id !== S.recId).sort((a,b) => b.created - a.created);
   const lib = $('library');
+  $('btnMerge').disabled = recs.length < 2;
   if (!recs.length){ lib.innerHTML = '<div class="empty">No recordings yet.</div>'; updateStorage(); return; }
   lib.innerHTML = recs.map(r => `
     <div class="card">
@@ -576,6 +618,7 @@ async function renderLibrary(){
         <div class="actions">
           <button data-act="play" data-id="${r.id}">▶ Play</button>
           <button data-act="trim" data-id="${r.id}">✂ Trim</button>
+          <button data-act="merge" data-id="${r.id}">⧉ Merge</button>
           <button data-act="rename" data-id="${r.id}">Rename</button>
           <button data-act="keep" data-id="${r.id}">${r.keep ? 'Unpin' : 'Pin'}</button>
           <button data-act="download" data-id="${r.id}">Download</button>
@@ -591,6 +634,7 @@ $('library').addEventListener('click', async e => {
   switch(el.dataset.act){
     case 'play': openPlayer(id, 0); break;
     case 'trim': openEditor(id); break;
+    case 'merge': openMerger(id); break;
     case 'rename': {
       const t = prompt('Name this recording:', r.title);
       if (t && t.trim()){ r.title = t.trim(); await putRec(r); renderLibrary(); }
@@ -650,7 +694,7 @@ $('playerSpeed').addEventListener('change', e => { pv.playbackRate = parseFloat(
    keyframe. It also writes a duration and a seek index so the result seeks instantly. */
 const EB = { EBML:0x1A45DFA3, Segment:0x18538067, SeekHead:0x114D9B74, Seek:0x4DBB, SeekID:0x53AB, SeekPosition:0x53AC,
   Info:0x1549A966, TimecodeScale:0x2AD7B1, Duration:0x4489, MuxingApp:0x4D80, WritingApp:0x5741,
-  Tracks:0x1654AE6B, TrackEntry:0xAE, TrackNumber:0xD7, TrackType:0x83,
+  Tracks:0x1654AE6B, TrackEntry:0xAE, TrackNumber:0xD7, TrackType:0x83, CodecID:0x86, CodecPrivate:0x63A2,
   Cluster:0x1F43B675, Timecode:0xE7, SimpleBlock:0xA3, BlockGroup:0xA0, Block:0xA1, ReferenceBlock:0xFB,
   Cues:0x1C53BB6B, CuePoint:0xBB, CueTime:0xB3, CueTrackPositions:0xB7, CueTrack:0xF7, CueClusterPosition:0xF1 };
 const LEVEL1 = new Set([EB.SeekHead, EB.Info, EB.Tracks, EB.Cluster, EB.Cues, 0x1254C367, 0x1043A770, 0x1941A469]);
@@ -703,7 +747,7 @@ async function blockHead(R, p){
   const tcPos = p + l;
   let rel = (R.b(tcPos) << 8) | R.b(tcPos + 1);
   if (rel & 0x8000) rel -= 0x10000;
-  return { track, tcPos, rel, flags: R.b(tcPos + 2) };
+  return { track, tcPos, rel, vl: l, flags: R.b(tcPos + 2) };
 }
 
 async function indexWebM(blob, onProgress){
@@ -712,7 +756,7 @@ async function indexWebM(blob, onProgress){
   if (!ebml || ebml.id !== EB.EBML || ebml.end < 0) throw new Error('Not a WebM recording');
   const seg = await readEl(R, ebml.end);
   if (!seg || seg.id !== EB.Segment) throw new Error('Damaged recording');
-  const ix = { ebmlEnd: ebml.end, scale: 1000000, tracks: null, video: 0, audio: 0, blocks: [] };
+  const ix = { ebmlEnd: ebml.end, scale: 1000000, tracks: null, video: 0, audio: 0, trackInfo: {}, blocks: [] };
   const segEnd = seg.end < 0 ? blob.size : Math.min(blob.size, seg.end);
   let pos = seg.dataStart, inCluster = false, cEnd = -1, cTc = 0, nextYield = 0;
   while (pos < segEnd){
@@ -728,11 +772,18 @@ async function indexWebM(blob, onProgress){
         ix.tracks = [h.start, h.end];
         await eachChild(R, h.dataStart, h.end, async te => {
           if (te.id !== EB.TrackEntry) return;
-          let num = 0, type = 0;
+          let num = 0, type = 0, codec = '', priv = '';
           await eachChild(R, te.dataStart, te.end, async c => {
             if (c.id === EB.TrackNumber) num = await readUintEl(R, c);
             else if (c.id === EB.TrackType) type = await readUintEl(R, c);
+            else if (c.id === EB.CodecID || c.id === EB.CodecPrivate){
+              await R.ensure(c.dataStart, c.size);
+              let v = '';
+              for (let i = 0; i < c.size; i++){ const x = R.b(c.dataStart + i); v += c.id === EB.CodecID ? String.fromCharCode(x) : x.toString(16).padStart(2, '0'); }
+              if (c.id === EB.CodecID) codec = v; else priv = v;
+            }
           });
+          ix.trackInfo[num] = { type, codec, priv };
           if (type === 1 && !ix.video) ix.video = num;
           if (type === 2 && !ix.audio) ix.audio = num;
         });
@@ -743,14 +794,14 @@ async function indexWebM(blob, onProgress){
     if (h.id === EB.Timecode) cTc = await readUintEl(R, h);
     else if (h.id === EB.SimpleBlock){
       const b = await blockHead(R, h.dataStart);
-      ix.blocks.push({ t: cTc + b.rel, track: b.track, key: !!(b.flags & 0x80), s: h.start, tc: b.tcPos, e: h.end });
+      ix.blocks.push({ t: cTc + b.rel, track: b.track, vl: b.vl, key: !!(b.flags & 0x80), s: h.start, tc: b.tcPos, e: h.end });
     } else if (h.id === EB.BlockGroup){
       let blk = null, ref = false;
       await eachChild(R, h.dataStart, h.end, async c => {
         if (c.id === EB.Block) blk = await blockHead(R, c.dataStart);
         else if (c.id === EB.ReferenceBlock) ref = true;
       });
-      if (blk) ix.blocks.push({ t: cTc + blk.rel, track: blk.track, key: !ref, s: h.start, tc: blk.tcPos, e: h.end });
+      if (blk) ix.blocks.push({ t: cTc + blk.rel, track: blk.track, vl: blk.vl, key: !ref, s: h.start, tc: blk.tcPos, e: h.end });
     }
     pos = h.end;
     if (pos > nextYield){ nextYield = pos + (8 << 20); if (onProgress) onProgress(pos / blob.size); await yieldUI(); }
@@ -781,38 +832,73 @@ function keyAtOrBefore(ix, tick){
   return k === null ? tick : k;
 }
 function remux(blob, ix, ranges){
-  const vt = ix.video, B = ix.blocks;
-  const frame = Math.max(1, Math.round(33.3e6 / ix.scale));
-  const clusters = [];
+  return joinWebM(ranges.map(([from, to]) => ({ blob, ix, from, to })));
+}
+
+/* Join pieces end to end into one WebM. A piece is { blob, ix, from?, to?, name? } — a range of
+   one recording, or all of it. Pieces may come from different recordings, as long as they
+   were recorded in the same video/audio format (anything ScreenDVR records in one browser is). */
+function joinWebM(pieces){
+  const ref = pieces.find(p => p.ix.video && p.ix.audio) || pieces.find(p => p.ix.video) || pieces[0];
+  const rix = ref.ix, vt = rix.video, at = rix.audio, scale = rix.scale;
+  const tinfo = (ix, n) => (ix.trackInfo && ix.trackInfo[n]) || {};
+  const who = p => p.name ? `"${p.name}"` : 'One of the recordings';
+  for (const p of pieces){
+    const ix = p.ix;
+    if (vt && !ix.video) throw new Error(`${who(p)} has no video.`);
+    if (vt && tinfo(ix, ix.video).codec !== tinfo(rix, vt).codec)
+      throw new Error(`${who(p)} was recorded in a different video format (${tinfo(ix, ix.video).codec || '?'} vs ${tinfo(rix, vt).codec || '?'}).`);
+    if (ix.audio && at){
+      const a = tinfo(ix, ix.audio), b = tinfo(rix, at);
+      if (a.codec !== b.codec || a.priv !== b.priv) throw new Error(`${who(p)} was recorded with a different audio format.`);
+    }
+    p.map = {};
+    if (ix.video) p.map[ix.video] = vt;
+    if (ix.audio && at) p.map[ix.audio] = at;
+  }
+
+  const frame = Math.max(1, Math.round(33.3e6 / scale));
+  const clusters = [], starts = [];
   let cur = null, last = 0, outPos = 0, firstK = null, lastV = -Infinity;
-  for (const [from, to] of ranges){
+  for (const p of pieces){
+    const { blob, ix } = p, pv = ix.video, k = ix.scale / scale; // source ticks → output ticks
+    const from = p.from == null ? 0 : p.from, to = p.to == null ? Infinity : p.to;
     const K = keyAtOrBefore(ix, from);
     if (firstK === null) firstK = K;
-    let seenKey = !vt, rangeLast = K;
-    for (const b of B){
+    starts.push(outPos);
+    let seenKey = !pv, rangeLast = K;
+    for (const b of ix.blocks){
       if (b.t < K || b.t >= to) continue;
-      if (b.track === vt && !seenKey){ if (!b.key) continue; seenKey = true; }
-      const nt = b.t - K + outPos;
-      const vkey = b.track === vt && b.key;
+      const tr = p.map[b.track];
+      if (!tr) continue;
+      if (b.track === pv && !seenKey){ if (!b.key) continue; seenKey = true; }
+      const nt = Math.round((b.t - K) * k) + outPos;
+      const vkey = b.track === pv && b.key;
       if (!cur || vkey || nt - cur.tc > 30000 || nt - cur.tc < -30000){
         cur = { tc: Math.max(0, nt), parts: [], len: 0, key: vkey };
         clusters.push(cur);
       }
       const rel = nt - cur.tc;
-      cur.parts.push(blob.slice(b.s, b.tc), new Uint8Array([(rel >> 8) & 0xFF, rel & 0xFF]), blob.slice(b.tc + 2, b.e));
+      if (tr === b.track){
+        cur.parts.push(blob.slice(b.s, b.tc), new Uint8Array([(rel >> 8) & 0xFF, rel & 0xFF]), blob.slice(b.tc + 2, b.e));
+      } else { // renumber the track to match the first recording's layout
+        if (b.vl !== 1 || tr > 126) throw new Error('These recordings use an unusual track layout and can’t be joined.');
+        cur.parts.push(blob.slice(b.s, b.tc - 1), new Uint8Array([0x80 | tr, (rel >> 8) & 0xFF, rel & 0xFF]), blob.slice(b.tc + 2, b.e));
+      }
       cur.len += b.e - b.s;
       if (nt > last) last = nt;
-      if (b.track === vt && nt > lastV) lastV = nt;
+      if (b.track === pv && nt > lastV) lastV = nt;
       if (b.t > rangeLast) rangeLast = b.t;
     }
     // next piece starts where this one ends, never on top of its last video frame
-    outPos = Math.max(outPos + (isFinite(to) ? to : rangeLast + frame) - K, lastV + frame);
+    const srcEnd = isFinite(to) ? to : rangeLast + Math.max(1, Math.round(33.3e6 / ix.scale));
+    outPos = Math.max(outPos + Math.round((srcEnd - K) * k), lastV + frame);
   }
   if (!clusters.length) throw new Error('Nothing to keep in that range');
 
-  const info = el(EB.Info, cat([elUint(EB.TimecodeScale, ix.scale), elStr(EB.MuxingApp, 'ScreenDVR'),
+  const info = el(EB.Info, cat([elUint(EB.TimecodeScale, scale), elStr(EB.MuxingApp, 'ScreenDVR'),
                                 elStr(EB.WritingApp, 'ScreenDVR'), elFloat(EB.Duration, last + frame)]));
-  const tracksLen = ix.tracks[1] - ix.tracks[0];
+  const tracksLen = rix.tracks[1] - rix.tracks[0];
   const heads = clusters.map(c => { const t = elUint(EB.Timecode, c.tc); return cat([idB(EB.Cluster), sizeB(t.length + c.len), t]); });
   const seek = (id, p) => el(EB.Seek, cat([el(EB.SeekID, idB(id)), elUint(EB.SeekPosition, p, 8)]));
   const seekHead = (pi, pt, pc) => el(EB.SeekHead, cat([seek(EB.Info, pi), seek(EB.Tracks, pt), seek(EB.Cues, pc)]));
@@ -821,16 +907,107 @@ function remux(blob, ix, ranges){
   const cuePts = [];
   clusters.forEach((c, i) => {
     if (c.key || i === 0) cuePts.push(el(EB.CuePoint, cat([elUint(EB.CueTime, c.tc),
-      el(EB.CueTrackPositions, cat([elUint(EB.CueTrack, vt || ix.audio || 1), elUint(EB.CueClusterPosition, p)]))])));
+      el(EB.CueTrackPositions, cat([elUint(EB.CueTrack, vt || at || 1), elUint(EB.CueClusterPosition, p)]))])));
     p += heads[i].length + c.len;
   });
   const cues = el(EB.Cues, cat(cuePts));
-  let parts = [blob.slice(0, ix.ebmlEnd), idB(EB.Segment), sizeB(p + cues.length),
-               seekHead(posInfo, posTracks, p), info, blob.slice(ix.tracks[0], ix.tracks[1])];
+  const parts = [ref.blob.slice(0, rix.ebmlEnd), idB(EB.Segment), sizeB(p + cues.length),
+                 seekHead(posInfo, posTracks, p), info, ref.blob.slice(rix.tracks[0], rix.tracks[1])];
   clusters.forEach((c, i) => { parts.push(heads[i]); for (const x of c.parts) parts.push(x); });
   parts.push(cues);
-  return { blob: new Blob(parts, { type: 'video/webm' }), offset: firstK, seconds: (last + frame) * ix.scale / 1e9 };
+  return { blob: new Blob(parts, { type: 'video/webm' }), offset: firstK,
+           seconds: (last + frame) * scale / 1e9, starts: starts.map(x => x * scale / 1e9) };
 }
+
+/* ---------- Merge ---------- */
+const M = { ids: [], recs: {}, busy: false };
+async function openMerger(firstId){
+  const recs = (await allRecs()).filter(r => r.id !== S.recId && r.status !== 'recording');
+  M.recs = {}; recs.forEach(r => { M.recs[r.id] = r; });
+  M.ids = firstId && M.recs[firstId] ? [firstId] : [];
+  M.busy = false;
+  $('mName').value = ''; $('mName').dataset.auto = '1';
+  $('mDelete').checked = false; $('mStatus').textContent = '';
+  $('merger').classList.remove('hidden');
+  renderMerger();
+}
+function renderMerger(){
+  const ids = M.ids;
+  $('mList').innerHTML = ids.length ? ids.map((id, i) => { const r = M.recs[id]; return `
+    <div class="m-item">
+      <span class="m-num">${i + 1}</span>
+      <div class="m-thumb" style="${r.thumb ? `background-image:url('${r.thumb}')` : ''}"></div>
+      <div class="m-info"><div class="title">${esc(r.title)}</div>
+        <div class="meta">${fmt((r.durationMs || 0) / 1000)} · ${new Date(r.created).toLocaleString()}</div></div>
+      <button data-m="up" data-i="${i}" ${i === 0 ? 'disabled' : ''} title="Play earlier">↑</button>
+      <button data-m="down" data-i="${i}" ${i === ids.length - 1 ? 'disabled' : ''} title="Play later">↓</button>
+      <button data-m="remove" data-i="${i}" title="Take out of the list">✕</button>
+    </div>`; }).join('') : '<div class="empty">Add the recordings you want to join.</div>';
+  const rest = Object.values(M.recs).filter(r => !ids.includes(r.id)).sort((a, b) => b.created - a.created);
+  $('mAdd').innerHTML = rest.length
+    ? rest.map(r => `<option value="${r.id}">${esc(r.title)} — ${fmt((r.durationMs || 0) / 1000)}</option>`).join('')
+    : '<option value="">No other recordings</option>';
+  $('mAdd').disabled = $('mAddBtn').disabled = !rest.length || M.busy;
+  const total = ids.reduce((sum, id) => sum + (M.recs[id].durationMs || 0), 0);
+  $('mTotal').textContent = ids.length ? `${ids.length} recording${ids.length > 1 ? 's' : ''} · about ${fmt(total / 1000)} total` : '';
+  if ($('mName').dataset.auto) $('mName').value = ids.map(id => M.recs[id].title).join(' + ').slice(0, 120);
+  $('mSave').disabled = ids.length < 2 || M.busy;
+}
+async function saveMerge(){
+  if (M.ids.length < 2 || M.busy) return;
+  const del = $('mDelete').checked;
+  if (del && !confirm(`Delete the ${M.ids.length} original recordings after merging?\n\nThe merged recording will contain all of them.`)) return;
+  M.busy = true; renderMerger();
+  const st = $('mStatus');
+  try {
+    const pieces = [];
+    for (let i = 0; i < M.ids.length; i++){
+      const r = M.recs[M.ids[i]], label = `Reading ${i + 1} of ${M.ids.length}…`;
+      st.textContent = label;
+      const blob = await buildBlob(r.id, r.mime);
+      let ix;
+      try { ix = await indexWebM(blob, f => { st.textContent = `${label} ${Math.round(f * 100)}%`; }); }
+      catch (e){ throw new Error(`"${r.title}" isn't in a format that can be merged.`); }
+      pieces.push({ blob, ix, name: r.title, rec: r });
+    }
+    st.textContent = 'Joining…';
+    await yieldUI();
+    const out = joinWebM(pieces);
+    const marks = [];
+    pieces.forEach((pc, i) => (pc.rec.marks || []).forEach(m => marks.push({ t: m.t + out.starts[i], label: m.label })));
+    const first = pieces[0].rec, id = 'r' + Date.now();
+    st.textContent = 'Saving…';
+    await tx('chunks', 'readwrite', s => s.put({ recId: id, seq: 0, blob: out.blob }));
+    await putRec({ id, title: $('mName').value.trim() || 'Merged recording', created: Date.now(), mime: 'video/webm',
+      bitrate: first.bitrate, durationMs: Math.round(out.seconds * 1000), size: out.blob.size, marks,
+      status: 'complete', keep: false, thumb: first.thumb || '' });
+    if (del) for (const pc of pieces) await deleteRec(pc.rec.id);
+    M.busy = false;
+    $('merger').classList.add('hidden');
+    await enforceCap();
+    renderLibrary();
+  } catch (err){
+    console.error(err);
+    M.busy = false; st.textContent = ''; renderMerger();
+    alert('Sorry, these recordings could not be merged.\n\n' + (err && err.message || err));
+  }
+}
+$('merger').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || !b.dataset.m || M.busy) return;
+  const i = +b.dataset.i, ids = M.ids;
+  switch (b.dataset.m){
+    case 'close': $('merger').classList.add('hidden'); return;
+    case 'save': saveMerge(); return;
+    case 'add': if ($('mAdd').value) ids.push($('mAdd').value); break;
+    case 'up': [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; break;
+    case 'down': [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; break;
+    case 'remove': ids.splice(i, 1); break;
+  }
+  renderMerger();
+});
+$('mName').addEventListener('input', () => { delete $('mName').dataset.auto; });
+$('btnMerge').addEventListener('click', () => openMerger());
 
 /* ---------- Trim editor ---------- */
 const E = { id:null, rec:null, blob:null, ix:null, base:0, kfs:[], dur:0, start:0, end:0,
@@ -1155,6 +1332,10 @@ tl.addEventListener('pointercancel', endDrag);
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   const k = e.key.toLowerCase();
+  if (!$('merger').classList.contains('hidden')){
+    if (k === 'escape' && !M.busy) $('merger').classList.add('hidden');
+    return;
+  }
   if (!$('editor').classList.contains('hidden')){
     const acts = { ' ':'play', i:'in', o:'out', p:'preview', escape:'close' };
     const steps = { arrowleft:-1, arrowright:1, j:-10, l:10 };
