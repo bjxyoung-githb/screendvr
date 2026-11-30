@@ -60,6 +60,16 @@
   .marks button{font-size:12px;padding:4px 8px}
   .note{font-size:12px;color:var(--muted);margin-top:10px}
   kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:11px}
+  /* Import / fill screen */
+  #fixer .box{width:min(980px,100%)}
+  .fx-stage{position:relative;background:#000;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:200px}
+  .fx-stage canvas{display:block;max-width:100%;max-height:58vh;width:auto;height:auto;cursor:pointer}
+  .fx-orig{position:absolute;right:10px;bottom:10px;width:110px;border:2px solid rgba(255,255,255,.6);border-radius:6px;background:#000;box-shadow:0 2px 10px rgba(0,0,0,.6)}
+  .fx-orig video{display:block;width:100%;max-height:150px;object-fit:contain;border-radius:4px}
+  .fx-orig span{position:absolute;left:0;right:0;top:-20px;text-align:center;font-size:11px;color:#fff;text-shadow:0 1px 3px #000}
+  .fx-play{position:absolute;left:10px;bottom:10px}
+  #fxName{width:100%}
+  .drop-hint{position:fixed;inset:0;z-index:30;background:rgba(79,140,255,.18);border:4px dashed var(--accent);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;pointer-events:none}
   /* Merge */
   #merger .box{width:min(720px,100%)}
   .m-item{display:flex;align-items:center;gap:10px;padding:8px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
@@ -185,7 +195,11 @@
   <section>
     <div class="row" style="justify-content:space-between;margin-bottom:12px">
       <h2 style="margin:0">Recordings</h2>
-      <button id="btnMerge" title="Join recordings into one">⧉ Merge recordings</button>
+      <span class="row" style="gap:8px">
+        <button id="btnImport" title="Bring in a video from your phone or computer">⬆ Import video</button>
+        <button id="btnMerge" title="Join recordings into one">⧉ Merge recordings</button>
+      </span>
+      <input type="file" id="importFile" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" class="hidden">
     </div>
     <div id="library"></div>
   </section>
@@ -206,10 +220,40 @@
       <button data-p="fwd10">10 ⏩</button>
       <button data-p="fwd30">30 ⏩</button>
       <button data-p="trim">✂ Trim</button>
+      <button data-p="fill" title="Make a full-screen 16:9 version with a blurred background">⛶ Fill screen</button>
       <button data-p="close">✕ Close</button>
     </div>
     <video id="pVideo" controls playsinline></video>
     <div class="marks" id="playerMarks"></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="fixer">
+  <div class="box">
+    <div class="row" style="margin-bottom:10px">
+      <strong style="flex:1" id="fxTitle">⛶ Fill screen</strong>
+      <button data-x="close" id="fxClose">✕ Cancel</button>
+    </div>
+    <div class="fx-stage">
+      <canvas id="fxCanvas" width="1280" height="720" title="Click to play / pause the preview"></canvas>
+      <div class="fx-orig"><span>Original</span><video id="fxVideo" playsinline preload="auto"></video></div>
+      <button class="fx-play" data-x="play" id="fxPlay">▶ Preview</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label class="chk"><input type="checkbox" id="fxFill" checked> Fill a 16:9 screen with a blurred background</label>
+      <label class="f" style="flex-direction:row;align-items:center;gap:6px">Size
+        <select id="fxSize"><option value="1080" selected>1080p (1920×1080)</option><option value="720">720p (1280×720)</option></select>
+      </label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="f" style="flex:1">Name <input type="text" id="fxName" maxlength="120"></label>
+    </div>
+    <p class="note" id="fxNote"></p>
+    <div class="bar hidden" id="fxBarWrap" style="width:100%;margin-top:8px"><div id="fxBar"></div></div>
+    <div class="row" style="margin-top:12px;justify-content:flex-end">
+      <span class="stat" id="fxStatus"></span>
+      <button class="primary" data-x="go" id="fxGo">Save</button>
+    </div>
   </div>
 </div>
 
@@ -303,7 +347,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.4.0';
+const BUILD_VERSION = '1.5.0';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -706,6 +750,7 @@ $('player').addEventListener('click', e => {
   if (skip) pv.currentTime = Math.max(0, Math.min(pv.duration, pv.currentTime + skip));
   if (b.dataset.p === 'close') closePlayer();
   if (b.dataset.p === 'trim'){ const id = pv._recId; closePlayer(); openEditor(id); }
+  if (b.dataset.p === 'fill'){ const id = pv._recId; closePlayer(); openFixer({ id }); }
 });
 $('playerSpeed').addEventListener('change', e => { pv.playbackRate = parseFloat(e.target.value); });
 
@@ -1130,6 +1175,228 @@ function stretchSlow(chans, speed){
   }
   return out.map(o => o.subarray(0, outLen));
 }
+
+/* ---------- Import + fill screen ----------
+   Draws each frame of the video onto a 16:9 canvas: a blurred, enlarged copy fills the
+   background and the real video sits sharp and undistorted in the middle. The canvas
+   (plus the sound) is recorded as the video plays through once. */
+const FX = { open: false, busy: false, cancel: false, src: null, srcName: '', fromId: null, url: null,
+             ctx: null, node: null, spk: null, dest: null, small: document.createElement('canvas') };
+const fxV = $('fxVideo'), fxC = $('fxCanvas');
+FX.small.width = 192; FX.small.height = 108;
+
+function fxIs169(){ const r = fxV.videoWidth / fxV.videoHeight; return Math.abs(r - 16 / 9) < 0.03; }
+function fxSizeCanvas(){
+  const vw = fxV.videoWidth, vh = fxV.videoHeight;
+  if (!vw) return;
+  let W, H;
+  if ($('fxFill').checked){ H = parseInt($('fxSize').value, 10); W = Math.round(H * 16 / 9); }
+  else { const k = Math.min(1, 1920 / Math.max(vw, vh)); W = Math.round(vw * k / 2) * 2; H = Math.round(vh * k / 2) * 2; }
+  if (fxC.width !== W || fxC.height !== H){ fxC.width = W; fxC.height = H; }
+}
+function fxDraw(){
+  const vw = fxV.videoWidth, vh = fxV.videoHeight;
+  if (!vw || fxV.readyState < 2) return;
+  const g = fxC.getContext('2d'), W = fxC.width, H = fxC.height;
+  if ($('fxFill').checked){
+    // background: cover-crop into a tiny canvas, soften it, then enlarge it smoothly
+    const s = FX.small, sg = s.getContext('2d');
+    const sc = Math.max(s.width / vw, s.height / vh) * 1.12;
+    sg.filter = 'blur(5px)';
+    sg.drawImage(fxV, (s.width - vw * sc) / 2, (s.height - vh * sc) / 2, vw * sc, vh * sc);
+    sg.filter = 'none';
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    g.drawImage(s, 4, 3, s.width - 8, s.height - 6, 0, 0, W, H); // skip the blur's dark rim
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, 0, W, H);
+    const k = Math.min(W / vw, H / vh), dw = vw * k, dh = vh * k;
+    g.drawImage(fxV, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else {
+    g.drawImage(fxV, 0, 0, W, H);
+  }
+}
+function fxLoop(){
+  if (!FX.open) return;
+  fxDraw();
+  if (fxV.requestVideoFrameCallback) fxV.requestVideoFrameCallback(fxLoop); else requestAnimationFrame(fxLoop);
+}
+function fxAudio(){ // route the video's sound through Web Audio so it can be recorded
+  if (FX.ctx) return;
+  FX.ctx = new AudioContext();
+  FX.node = FX.ctx.createMediaElementSource(fxV);
+  FX.spk = FX.ctx.createGain();
+  FX.node.connect(FX.spk).connect(FX.ctx.destination);
+  FX.dest = FX.ctx.createMediaStreamDestination();
+  FX.node.connect(FX.dest);
+}
+function fxNote(){
+  const fill = $('fxFill').checked, d = fmt(fxV.duration || 0);
+  const quick = !fill && FX.src && /webm/i.test(FX.src.type || '') && !FX.fromId;
+  $('fxSize').disabled = !fill || FX.busy;
+  $('fxGo').textContent = FX.fromId ? 'Save full-screen copy' : 'Import';
+  if (quick) $('fxNote').textContent = 'This video is already in ScreenDVR’s format, so it imports instantly.';
+  else $('fxNote').textContent = (fill
+      ? 'The video stays sharp and undistorted in the middle; the sides are filled with a blurred copy of it. '
+      : 'The video keeps its shape and is converted so it can be trimmed, cut and merged. ')
+    + `Saving plays it through once, so it takes about ${d}. If you switch to another tab, it pauses and carries on when you come back.`;
+}
+
+async function openFixer({ file, id }){
+  const r = id ? await getRec(id) : null;
+  if (id && !r) return;
+  FX.fromId = id || null; FX.cancel = false; FX.busy = false;
+  FX.src = file || await buildBlob(id, r.mime);
+  FX.srcName = file ? file.name.replace(/\.[^.]+$/, '') : r.title;
+  $('fxTitle').textContent = file ? '⬆ Import video' : '⛶ Fill screen: ' + r.title;
+  $('fxStatus').textContent = ''; $('fxBarWrap').classList.add('hidden');
+  $('fxGo').disabled = true; $('fxFill').disabled = false;
+  $('fixer').classList.remove('hidden');
+  FX.open = true;
+  if (FX.url) URL.revokeObjectURL(FX.url);
+  FX.url = URL.createObjectURL(FX.src);
+  fxV.src = FX.url;
+  const ok = await Promise.race([once(fxV, 'loadedmetadata').then(() => true), once(fxV, 'error').then(() => false), sleep(15000).then(() => false)]);
+  if (!ok || !fxV.videoWidth){
+    $('fxNote').textContent = 'Sorry, this browser can’t play that video file. (iPhone “High Efficiency” videos may need to be saved as “Most Compatible” first.)';
+    return;
+  }
+  await fixDuration(fxV);
+  fxV.currentTime = Math.min(1, fxV.duration / 3);
+  await Promise.race([once(fxV, 'seeked'), sleep(3000)]);
+  $('fxFill').checked = !fxIs169();
+  $('fxName').value = FX.srcName + ($('fxFill').checked ? ' (full screen)' : '');
+  fxSizeCanvas(); fxNote();
+  $('fxGo').disabled = false;
+  fxLoop();
+}
+function closeFixer(){
+  FX.open = false;
+  fxV.pause();
+  fxV.removeAttribute('src'); fxV.load();
+  if (FX.url){ URL.revokeObjectURL(FX.url); FX.url = null; }
+  FX.src = null;
+  $('fixer').classList.add('hidden');
+}
+
+async function fxSave(){
+  const fill = $('fxFill').checked, name = $('fxName').value.trim() || FX.srcName || 'Imported video';
+  const st = $('fxStatus');
+  // fast path: a WebM file kept as it is
+  if (!fill && !FX.fromId && /webm/i.test(FX.src.type || '')){
+    FX.busy = true; st.textContent = 'Importing…';
+    let blob = FX.src;
+    try { blob = (await remux(blob, await indexWebM(blob), [[0, Infinity]])).blob; } catch (e){}
+    await fxStore(blob, name);
+    return;
+  }
+  FX.busy = true; FX.cancel = false;
+  ['fxFill', 'fxSize', 'fxName'].forEach(i => $(i).disabled = true);
+  $('fxGo').disabled = true; $('fxPlay').disabled = true;
+  $('fxBarWrap').classList.remove('hidden');
+  fxAudio();
+  await FX.ctx.resume();
+  FX.spk.gain.value = 0; // stay quiet while saving
+  fxV.pause(); fxV.loop = false; fxV.playbackRate = 1;
+  fxV.currentTime = 0;
+  await Promise.race([once(fxV, 'seeked'), sleep(3000)]);
+  fxSizeCanvas(); fxDraw();
+  const thumb = (() => { try { const c = document.createElement('canvas'); c.width = 320; c.height = Math.round(320 * fxC.height / fxC.width); c.getContext('2d').drawImage(fxC, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.6); } catch (e){ return ''; } })();
+  const vt = fxC.captureStream(30).getVideoTracks()[0];
+  const mime = pickMime(), bitrate = fxC.height >= 1080 ? 8000000 : 5000000;
+  const mr = new MediaRecorder(new MediaStream([vt, FX.dest.stream.getAudioTracks()[0]]),
+    { mimeType: mime || undefined, videoBitsPerSecond: bitrate, videoKeyFrameIntervalDuration: 1000 });
+  const chunks = [];
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const stopped = once(mr, 'stop');
+  const onVis = () => {
+    if (document.hidden){ fxV.pause(); if (mr.state === 'recording') mr.pause(); }
+    else if (mr.state === 'paused'){ mr.resume(); fxV.play(); }
+  };
+  document.addEventListener('visibilitychange', onVis);
+  mr.start(1000);
+  await fxV.play();
+  await new Promise(res => {
+    const iv = setInterval(() => {
+      const t = fxV.currentTime, d = fxV.duration || 1;
+      st.textContent = mr.state === 'paused' ? 'Paused — come back to this tab to continue' : `Saving… ${fmt(t)} of ${fmt(d)}`;
+      $('fxBar').style.width = Math.round(t / d * 100) + '%';
+      if (FX.cancel || fxV.ended || t >= d - 0.02){ clearInterval(iv); res(); }
+    }, 200);
+  });
+  document.removeEventListener('visibilitychange', onVis);
+  fxDraw();
+  await sleep(150);
+  fxV.pause(); mr.stop(); await stopped; vt.stop();
+  FX.spk.gain.value = 1;
+  if (FX.cancel){ FX.busy = false; return; }
+  st.textContent = 'Finishing…';
+  let blob = new Blob(chunks, { type: mime || 'video/webm' });
+  try { blob = (await remux(blob, await indexWebM(blob), [[0, Infinity]])).blob; } catch (e){ console.warn(e); }
+  await fxStore(blob, name, thumb, bitrate);
+}
+async function fxStore(blob, name, thumb, bitrate){
+  let dur = fxV.duration || 0;
+  if (!thumb){ fxDraw(); try { const c = document.createElement('canvas'); c.width = 320; c.height = Math.round(320 * fxC.height / fxC.width); c.getContext('2d').drawImage(fxC, 0, 0, c.width, c.height); thumb = c.toDataURL('image/jpeg', 0.6); } catch (e){ thumb = ''; } }
+  const id = 'r' + Date.now();
+  await tx('chunks', 'readwrite', s => s.put({ recId: id, seq: 0, blob }));
+  let marks = [];
+  if (FX.fromId){ const r = await getRec(FX.fromId); if (r) marks = r.marks || []; }
+  await putRec({ id, title: name, created: Date.now(), mime: 'video/webm', bitrate: bitrate || 4000000,
+    durationMs: Math.round(dur * 1000), size: blob.size, marks, status: 'complete', keep: false, thumb });
+  FX.busy = false;
+  closeFixer();
+  await enforceCap();
+  renderLibrary();
+}
+
+function fxAction(a){
+  switch (a){
+    case 'close':
+      if (FX.busy){ if (confirm('Stop saving? Nothing will be saved.')) FX.cancel = true; return; }
+      closeFixer(); break;
+    case 'play':
+      if (FX.busy || !fxV.videoWidth) return;
+      fxAudio(); FX.ctx.resume(); FX.spk.gain.value = 1;
+      if (fxV.paused){ if (fxV.ended) fxV.currentTime = 0; fxV.play(); } else fxV.pause();
+      break;
+    case 'go': fxSave(); break;
+  }
+}
+$('fixer').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b && b.dataset.x) fxAction(b.dataset.x);
+});
+fxC.addEventListener('click', () => fxAction('play'));
+fxV.addEventListener('play', () => { $('fxPlay').textContent = '⏸ Pause'; });
+fxV.addEventListener('pause', () => { $('fxPlay').textContent = '▶ Preview'; });
+fxV.addEventListener('seeked', fxDraw);
+$('fxFill').addEventListener('change', () => {
+  const n = $('fxName');
+  if (n.value === FX.srcName || n.value === FX.srcName + ' (full screen)') n.value = FX.srcName + ($('fxFill').checked ? ' (full screen)' : '');
+  fxSizeCanvas(); fxDraw(); fxNote();
+});
+$('fxSize').addEventListener('change', () => { fxSizeCanvas(); fxDraw(); });
+$('btnImport').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (f) openFixer({ file: f });
+});
+// drop a video file anywhere on the page to import it
+let dropHint = null;
+document.addEventListener('dragover', e => {
+  if (![...(e.dataTransfer.items || [])].some(i => i.kind === 'file')) return;
+  e.preventDefault();
+  if (!dropHint){ dropHint = document.createElement('div'); dropHint.className = 'drop-hint'; dropHint.textContent = 'Drop the video to import it'; document.body.appendChild(dropHint); }
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget && dropHint){ dropHint.remove(); dropHint = null; } });
+document.addEventListener('drop', e => {
+  if (dropHint){ dropHint.remove(); dropHint = null; }
+  const f = [...(e.dataTransfer.files || [])].find(x => /^video\//.test(x.type) || /\.(mp4|mov|webm|mkv|m4v)$/i.test(x.name));
+  if (!f) return;
+  e.preventDefault();
+  if (FX.busy || S.recorder) return;
+  openFixer({ file: f });
+});
 
 /* ---------- Merge ---------- */
 const M = { ids: [], recs: {}, busy: false };
@@ -1580,6 +1847,11 @@ tl.addEventListener('pointercancel', endDrag);
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   const k = e.key.toLowerCase();
+  if (!$('fixer').classList.contains('hidden')){
+    if (k === 'escape') fxAction('close');
+    else if (k === ' ' && !FX.busy){ e.preventDefault(); fxAction('play'); }
+    return;
+  }
   if (!$('merger').classList.contains('hidden')){
     if (k === 'escape' && !M.busy) $('merger').classList.add('hidden');
     return;
