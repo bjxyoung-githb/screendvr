@@ -367,7 +367,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.6.0';
+const BUILD_VERSION = '1.6.1';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -727,7 +727,12 @@ $('library').addEventListener('click', async e => {
     }
     case 'keep': r.keep = !r.keep; await putRec(r); renderLibrary(); break;
     case 'download': {
-      const blob = await buildBlob(id, r.mime);
+      let blob = await buildBlob(id, r.mime);
+      if (!/mp4/i.test(r.mime || '')){
+        el.disabled = true; const label = el.textContent; el.textContent = 'Preparing…';
+        try { blob = (await remux(blob, await indexWebM(blob), [[0, Infinity]])).blob; } catch (e){ console.warn('download as-is', e); }
+        el.disabled = false; el.textContent = label;
+      }
       const ext = (r.mime || '').includes('mp4') ? 'mp4' : 'webm';
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -899,8 +904,18 @@ async function indexWebM(blob, onProgress){
 function cat(arrs){ let n = 0; for (const a of arrs) n += a.length; const o = new Uint8Array(n); let p = 0; for (const a of arrs){ o.set(a, p); p += a.length; } return o; }
 function idB(id){ const n = id > 0xFFFFFF ? 4 : id > 0xFFFF ? 3 : id > 0xFF ? 2 : 1; const o = new Uint8Array(n); for (let i = n - 1; i >= 0; i--){ o[i] = id % 256; id = Math.floor(id / 256); } return o; }
 function sizeB(n){ const o = new Uint8Array(8); o[0] = 1; for (let i = 7; i >= 1; i--){ o[i] = n % 256; n = Math.floor(n / 256); } return o; }
+// Shortest size field, as cameras and normal video tools write it. (Windows Media Player can't
+// read timestamps whose size field is written in the long 8-byte form.)
+function sizeMin(n){
+  let len = 1;
+  while (len < 8 && n >= Math.pow(2, 7 * len) - 1) len++;
+  const o = new Uint8Array(len);
+  for (let i = len - 1; i >= 0; i--){ o[i] = n % 256; n = Math.floor(n / 256); }
+  o[0] |= 0x80 >> (len - 1);
+  return o;
+}
 function uintB(n, len){ if (!len){ len = 1; for (let t = n; t >= 256; t = Math.floor(t / 256)) len++; } const o = new Uint8Array(len); for (let i = len - 1; i >= 0; i--){ o[i] = n % 256; n = Math.floor(n / 256); } return o; }
-const el = (id, payload) => cat([idB(id), sizeB(payload.length), payload]);
+const el = (id, payload) => cat([idB(id), sizeMin(payload.length), payload]);
 const elUint = (id, n, len) => el(id, uintB(n, len));
 const elStr = (id, s) => el(id, new TextEncoder().encode(s));
 function elFloat(id, f){ const o = new Uint8Array(8); new DataView(o.buffer).setFloat64(0, f); return el(id, o); }
@@ -982,7 +997,7 @@ async function joinWebM(pieces){
 function webmWriter(scale, vt){
   const W = { clusters: [], cur: null, last: 0, lastV: -Infinity, frame: Math.max(1, Math.round(33.3e6 / scale)) };
   const add = (nt, vkey, isVideo, len, makeParts) => {
-    if (!W.cur || vkey || nt - W.cur.tc > 30000 || nt - W.cur.tc < -30000){
+    if (!W.cur || vkey || nt - W.cur.tc > 30000 || nt < W.cur.tc){
       W.cur = { tc: Math.max(0, nt), parts: [], len: 0, key: vkey };
       W.clusters.push(W.cur);
     }
@@ -998,7 +1013,7 @@ function webmWriter(scale, vt){
     return [blob.slice(b.s, b.tc - 1), new Uint8Array([0x80 | tr, (rel >> 8) & 0xFF, rel & 0xFF]), blob.slice(b.tc + 2, b.e)];
   });
   W.bytes = (tr, nt, data) => { // a new keyframe SimpleBlock (used for re-made audio)
-    const head = cat([idB(EB.SimpleBlock), sizeB(4 + data.length)]);
+    const head = cat([idB(EB.SimpleBlock), sizeMin(4 + data.length)]);
     add(nt, false, false, head.length + 4 + data.length, rel => [head, new Uint8Array([0x80 | tr, (rel >> 8) & 0xFF, rel & 0xFF, 0x80]), data]);
   };
   W.finish = (refBlob, rix, tracksBytes) => {
@@ -1007,7 +1022,7 @@ function webmWriter(scale, vt){
     const info = el(EB.Info, cat([elUint(EB.TimecodeScale, scale), elStr(EB.MuxingApp, 'ScreenDVR'),
                                   elStr(EB.WritingApp, 'ScreenDVR'), elFloat(EB.Duration, last + frame)]));
     const tracksLen = tracksBytes ? tracksBytes.length : rix.tracks[1] - rix.tracks[0];
-    const heads = clusters.map(c => { const t = elUint(EB.Timecode, c.tc); return cat([idB(EB.Cluster), sizeB(t.length + c.len), t]); });
+    const heads = clusters.map(c => { const t = elUint(EB.Timecode, c.tc); return cat([idB(EB.Cluster), sizeMin(t.length + c.len), t]); });
     const seek = (id, p) => el(EB.Seek, cat([el(EB.SeekID, idB(id)), elUint(EB.SeekPosition, p, 8)]));
     const seekHead = (pi, pt, pc) => el(EB.SeekHead, cat([seek(EB.Info, pi), seek(EB.Tracks, pt), seek(EB.Cues, pc)]));
     const posInfo = seekHead(0, 0, 0).length, posTracks = posInfo + info.length;
@@ -1087,7 +1102,8 @@ async function newAudioTrack(blob, ix){
   if (num > 126) throw new Error('too many tracks');
   const head = new Uint8Array([0x4F, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64, 1, 2, 0x38, 0x01, 0x80, 0xBB, 0, 0, 0, 0, 0]); // OpusHead
   const entry = el(EB.TrackEntry, cat([elUint(EB.TrackNumber, num), elUint(0x73C5, 7700 + num), elUint(EB.TrackType, 2),
-    elStr(EB.CodecID, 'A_OPUS'), el(EB.CodecPrivate, head), el(0xE1, cat([elFloat(0xB5, 48000), elUint(0x9F, 2)]))]));
+    elStr(EB.CodecID, 'A_OPUS'), el(EB.CodecPrivate, head), elUint(0x56AA, 6500000), elUint(0x56BB, 80000000),
+    el(0xE1, cat([elFloat(0xB5, 48000), elUint(0x9F, 2)]))]));
   const old = new Uint8Array(await blob.slice(ix.tracksData, ix.tracks[1]).arrayBuffer());
   return { num, bytes: el(EB.Tracks, cat([old, entry])) };
 }
