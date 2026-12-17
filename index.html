@@ -367,7 +367,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.6.1';
+const BUILD_VERSION = '1.6.2';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -1614,7 +1614,8 @@ function setMode(m){
   if (m !== 'keep' && !E.ix) return;
   if (m === 'mute' && !E.ix.audio) return;
   E.mode = m;
-  if (m !== 'keep' && E.start <= 0.05 && E.end >= E.dur - 0.05){ E.start = E.dur * 0.4; E.end = E.dur * 0.6; }
+  // Cut out and Slow motion start with the middle fifth; Mute and Music can cover the whole video
+  if ((m === 'cut' || m === 'slow') && E.start <= 0.05 && E.end >= E.dur - 0.05){ E.start = E.dur * 0.4; E.end = E.dur * 0.6; }
   snapSel();
   ev.currentTime = E.start;
   layoutTimeline();
