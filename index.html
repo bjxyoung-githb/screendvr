@@ -116,10 +116,18 @@
   .timeline.mute .tl-handle{background:var(--muted)}
   .timeline.music .tl-sel{background:rgba(62,207,142,.32);border-color:var(--ok)}
   .timeline.music .tl-handle{background:var(--ok)}
-  #musicOpts{gap:14px}
+  #musicOpts .row{gap:14px}
+  .songbar{position:relative;height:22px;margin:6px 14px 0}
+  .song-seg{position:absolute;top:0;height:22px;border-radius:4px;font-size:11px;line-height:22px;padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#0b0d12;font-weight:600;box-sizing:border-box;border-left:2px solid rgba(0,0,0,.35)}
+  .song-seg.rep{background-image:repeating-linear-gradient(45deg,rgba(0,0,0,.3) 0 6px,transparent 6px 12px)}
+  .song-seg.gap{background:transparent!important;border:1px dashed var(--rec);color:var(--rec)}
+  .song-row{display:flex;align-items:center;gap:8px;padding:3px 0;max-width:640px}
+  .song-dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .song-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .song-row button{padding:3px 9px;font-size:12px}
+  .note .warn{color:var(--warn);font-weight:600}
   #musicOpts input[type=range]{width:130px}
   #musicOffset{width:70px}
-  #musicName{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .note button{font-size:12px;padding:3px 8px;margin-left:4px}
   @media (max-width:600px){ main{padding:10px} section{padding:12px} }
 </style>
@@ -323,6 +331,7 @@
       <div class="tl-handle" id="hEnd" data-h="end" title="Drag to set the end"></div>
       <div class="tl-head" id="tlHead"></div>
     </div>
+    <div class="songbar hidden" id="songBar" title="Where each song plays"></div>
     <div class="row ed-controls">
       <button data-e="play" id="edPlay" title="Play / pause (Space)">▶</button>
       <span class="stat" id="edTime">0:00.0 / 0:00</span>
@@ -332,14 +341,22 @@
       <span class="spacer"></span>
       <span class="stat" id="edSummary"></span>
     </div>
-    <div class="row hidden" id="musicOpts" style="margin-top:10px">
-      <button data-e="pickMusic" id="musicPick">🎵 Choose music file…</button>
-      <span class="stat" id="musicName">No music chosen</span>
-      <label class="f">Music volume <span id="musicVolV">80%</span><input type="range" id="musicVol" min="0" max="100" value="80"></label>
-      <label class="f">Original sound underneath <span id="origVolV">Off</span><input type="range" id="origVol" min="0" max="100" value="0"></label>
-      <label class="f">Start song at <input type="text" id="musicOffset" value="0:00" title="Where in the song to start, e.g. 0:30"></label>
-      <label class="chk"><input type="checkbox" id="musicFade" checked> Fade in &amp; out</label>
-      <input type="file" id="musicFile" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.weba,.webm" class="hidden">
+    <div class="hidden" id="musicOpts" style="margin-top:10px">
+      <div id="songList"></div>
+      <div class="row" style="margin-top:6px">
+        <button data-e="pickMusic" id="musicPick">🎵 Add a song…</button>
+        <label class="f">Music volume <span id="musicVolV">80%</span><input type="range" id="musicVol" min="0" max="100" value="80"></label>
+        <label class="f">Original sound underneath <span id="origVolV">Off</span><input type="range" id="origVol" min="0" max="100" value="0"></label>
+        <label class="f">Start first song at <input type="text" id="musicOffset" value="0:00" title="Where in the first song to start, e.g. 0:30"></label>
+        <label class="f">Between songs
+          <select id="musicXfade"><option value="0">No crossfade</option><option value="1">1 s crossfade</option><option value="2" selected>2 s crossfade</option><option value="3">3 s crossfade</option></select>
+        </label>
+        <label class="f">When the songs run out
+          <select id="musicOut"><option value="repeat" selected>Repeat the list</option><option value="stop">End the music</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" id="musicFade" checked> Fade in &amp; out</label>
+        <input type="file" id="musicFile" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.weba,.webm" class="hidden">
+      </div>
     </div>
     <div class="row hidden" id="slowOpts" style="margin-top:10px">
       <label class="f">Speed
@@ -367,7 +384,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.6.2';
+const BUILD_VERSION = '1.7.0';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -1213,16 +1230,33 @@ async function musicAudio(blob, ix, A, Bt, o, onProgress){
   let orig = null;
   if (ix.audio && (o.origVol > 0 || o.fade)) orig = (await decodeSection(blob, ix, A, Bt)).chans;
   if (onProgress) onProgress(0.4);
-  const buf = o.buffer, mlen = buf.length, mch = buf.numberOfChannels;
-  const mdata = Array.from({ length: mch }, (_, c) => buf.getChannelData(c));
-  const start = Math.floor(o.offset * SR) % mlen;
+  // lay the songs end to end (crossfading between them), then mix
+  const plan = songPlan(len / SR, o);
+  const mus = Array.from({ length: ch }, () => new Float32Array(len));
+  for (const it of plan.items){
+    const buf = o.songs[it.i].buffer, mch = buf.numberOfChannels;
+    const s0 = Math.round(it.start * SR), f0 = Math.round(it.from * SR);
+    const n = Math.max(0, Math.min(Math.round(it.len * SR), len - s0, buf.length - f0));
+    const fin = Math.round(it.fadeIn * SR), fout = Math.round(it.fadeOut * SR);
+    for (let c = 0; c < ch; c++){
+      const src = buf.getChannelData(Math.min(c, mch - 1)), dst = mus[c];
+      for (let j = 0; j < n; j++){
+        let g = 1;
+        if (j < fin) g = Math.sin(j / fin * Math.PI / 2);
+        const r = n - j;
+        if (fout && r < fout) g *= Math.sin(r / fout * Math.PI / 2);
+        dst[s0 + j] += src[f0 + j] * g;
+      }
+    }
+    await yieldUI();
+  }
   const fadeN = Math.max(1, o.fade ? Math.min(SR, Math.floor(len / 4)) : Math.min(480, Math.floor(len / 4)));
   const out = [];
   for (let c = 0; c < ch; c++){
-    const m = mdata[Math.min(c, mch - 1)], og = orig && orig[Math.min(c, orig.length - 1)], a = new Float32Array(len);
+    const m = mus[c], og = orig && orig[Math.min(c, orig.length - 1)], a = new Float32Array(len);
     for (let i = 0; i < len; i++){
       const edge = Math.min(1, i / fadeN, (len - 1 - i) / fadeN); // 0 at the edges, 1 inside
-      let v = m[(start + i) % mlen] * o.vol * edge;
+      let v = m[i] * o.vol * edge;
       if (og) v += og[i] * (o.fade ? o.origVol + (1 - o.origVol) * (1 - edge) : o.origVol);
       a[i] = v > 1 ? 1 : v < -1 ? -1 : v;
     }
@@ -1623,49 +1657,122 @@ function setMode(m){
 
 function resetRate(){ ev.playbackRate = 1; ev.preservesPitch = true; ev.muted = false; ev.volume = 1; stopMusicPreview(); }
 
-/* Music chosen for the Music mode (kept while the page is open) */
-const MUS = { name: '', buffer: null };
+/* Songs chosen for the Music mode (kept while the page is open) */
+const MUS = { songs: [] }; // [{ name, buffer (48 kHz AudioBuffer) }]
+const SONG_COLORS = ['#3ecf8e', '#4f8cff', '#f5a623', '#c77dff', '#ff7aa2', '#2ec4d6'];
+const songColor = i => SONG_COLORS[i % SONG_COLORS.length];
 function parseTime(v){
   const parts = String(v || '').trim().split(':').map(x => parseFloat(x) || 0);
   return Math.max(0, parts.reduce((s, x) => s * 60 + x, 0));
 }
 function musicOpts(){
-  return { buffer: MUS.buffer, vol: $('musicVol').value / 100, origVol: $('origVol').value / 100,
-           offset: MUS.buffer ? parseTime($('musicOffset').value) % MUS.buffer.duration : 0, fade: $('musicFade').checked };
+  const first = MUS.songs[0];
+  return { songs: MUS.songs, vol: $('musicVol').value / 100, origVol: $('origVol').value / 100,
+           offset: first ? parseTime($('musicOffset').value) % first.buffer.duration : 0, fade: $('musicFade').checked,
+           crossfade: +$('musicXfade').value, whenOut: $('musicOut').value };
+}
+// Lay the song list over a part lenSec long: each song follows the previous one (overlapping by
+// the crossfade). passEnd = where one pass of the list ends; short = how much is left over.
+function songPlan(lenSec, o){
+  const songs = o.songs, items = [];
+  let passEnd = 0, pass = 0, firstSong = true;
+  if (!songs.length || lenSec <= 0) return { items, passEnd: 0, short: lenSec };
+  outer: for (; pass < 500; pass++){
+    const before = items.length;
+    for (let k = 0; k < songs.length; k++){
+      const from = firstSong ? o.offset : 0;
+      firstSong = false;
+      const full = songs[k].buffer.duration - from;
+      if (full < 0.2) continue;
+      const prev = items[items.length - 1];
+      const xf = prev ? Math.min(o.crossfade, full / 2, prev.full / 2) : 0;
+      const start = prev ? prev.start + prev.full - xf : 0;
+      if (start >= lenSec - 0.05) break outer;
+      if (prev) prev.fadeOut = xf;
+      items.push({ i: k, start, from, full, len: Math.min(full, lenSec - start), fadeIn: xf, fadeOut: 0, rep: pass > 0 });
+    }
+    if (pass === 0 && items.length){ const l = items[items.length - 1]; passEnd = l.start + l.full; }
+    if (o.whenOut !== 'repeat' || items.length === before) break;
+  }
+  if (pass === 0 && items.length && !passEnd){ const l = items[items.length - 1]; passEnd = l.start + l.full; }
+  return { items, passEnd, short: Math.max(0, lenSec - passEnd) };
 }
 function startMusicPreview(M){
   stopMusicPreview();
-  if (!MUS.buffer) return;
+  if (!M.plan.items.length) return;
   const ctx = E.mctx || (E.mctx = new AudioContext());
   ctx.resume();
-  const src = ctx.createBufferSource(), g = ctx.createGain();
-  src.buffer = MUS.buffer; src.loop = true;
-  src.connect(g).connect(ctx.destination);
+  const master = ctx.createGain();
+  master.connect(ctx.destination);
   const el = Math.max(0, ev.currentTime - M.from), rem = Math.max(0.05, M.to - ev.currentTime), now = ctx.currentTime;
-  g.gain.setValueAtTime(M.vol * Math.min(1, el / M.fd), now);
-  if (el < M.fd) g.gain.linearRampToValueAtTime(M.vol, now + (M.fd - el));
-  if (rem > M.fd) g.gain.setValueAtTime(M.vol, now + rem - M.fd);
-  g.gain.linearRampToValueAtTime(0, now + rem);
-  src.start(0, (M.offset + el) % MUS.buffer.duration);
-  E.musicNode = src;
-}
-function stopMusicPreview(){ if (E.musicNode){ try { E.musicNode.stop(); } catch (e){} E.musicNode = null; } }
-$('musicFile').addEventListener('change', async e => {
-  const f = e.target.files && e.target.files[0];
-  e.target.value = '';
-  if (!f) return;
-  $('musicName').textContent = 'Reading…';
-  try {
-    const ctx = new OfflineAudioContext(2, 48000, 48000); // decodes and converts to 48 kHz
-    MUS.buffer = await ctx.decodeAudioData(await f.arrayBuffer());
-    MUS.name = f.name;
-  } catch (err){
-    console.warn(err);
-    alert('Sorry, that file couldn\u2019t be read as music. MP3, M4A, WAV, OGG and FLAC files work.');
+  master.gain.setValueAtTime(M.vol * Math.min(1, el / M.fd), now);
+  if (el < M.fd) master.gain.linearRampToValueAtTime(M.vol, now + (M.fd - el));
+  if (rem > M.fd) master.gain.setValueAtTime(M.vol, now + rem - M.fd);
+  master.gain.linearRampToValueAtTime(0, now + rem);
+  E.musicSrcs = [];
+  for (const it of M.plan.items){
+    const skip = el - it.start;
+    if (skip >= it.len) continue;
+    const sk = Math.max(0, skip), when = now + Math.max(0, -skip), dur = it.len - sk;
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = M.songs[it.i].buffer;
+    src.connect(g).connect(master);
+    if (it.fadeIn > sk){ g.gain.setValueAtTime(sk / it.fadeIn, when); g.gain.linearRampToValueAtTime(1, when + (it.fadeIn - sk)); }
+    if (it.fadeOut){ const fs = when + dur - it.fadeOut; if (fs > when) g.gain.setValueAtTime(1, fs); g.gain.linearRampToValueAtTime(0, when + dur); }
+    src.start(when, it.from + sk, dur);
+    E.musicSrcs.push(src);
   }
+  E.musicNode = master;
+}
+function stopMusicPreview(){
+  if (!E.musicNode) return;
+  (E.musicSrcs || []).forEach(x => { try { x.stop(); } catch (e){} });
+  try { E.musicNode.disconnect(); } catch (e){}
+  E.musicNode = null; E.musicSrcs = [];
+}
+$('musicFile').addEventListener('change', async e => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  if (!files.length) return;
+  $('musicPick').textContent = 'Reading…';
+  const bad = [];
+  for (const f of files){
+    try {
+      const ctx = new OfflineAudioContext(2, 48000, 48000); // decodes and converts to 48 kHz
+      MUS.songs.push({ name: f.name.replace(/\.[^.]+$/, ''), buffer: await ctx.decodeAudioData(await f.arrayBuffer()) });
+    } catch (err){ console.warn(err); bad.push(f.name); }
+  }
+  if (bad.length) alert('Sorry, ' + bad.join(', ') + ' couldn\u2019t be read as music. MP3, M4A, WAV, OGG and FLAC files work.');
   layoutTimeline();
 });
-['musicVol', 'origVol', 'musicOffset', 'musicFade'].forEach(id => $(id).addEventListener('input', () => layoutTimeline()));
+function renderSongs(){
+  $('songList').innerHTML = MUS.songs.map((s, i) => `
+    <div class="song-row">
+      <span class="song-dot" style="background:${songColor(i)}"></span>
+      <span class="song-name" title="${esc(s.name)}">${i + 1}. ${esc(s.name)}</span>
+      <span class="stat">${fmt(s.buffer.duration)}</span>
+      <button data-e="songUp" data-i="${i}" ${i === 0 ? 'disabled' : ''} title="Play earlier">↑</button>
+      <button data-e="songDown" data-i="${i}" ${i === MUS.songs.length - 1 ? 'disabled' : ''} title="Play later">↓</button>
+      <button data-e="songDel" data-i="${i}" title="Take out of the list">✕</button>
+    </div>`).join('');
+  $('musicPick').textContent = MUS.songs.length ? '＋ Add another song…' : '🎵 Add a song…';
+}
+function renderSongBar(plan, o){
+  const bar = $('songBar');
+  if (E.mode !== 'music' || !MUS.songs.length || !E.dur){ bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  const w = x => (x / E.dur * 100) + '%';
+  let h = plan.items.map(it => {
+    const name = MUS.songs[it.i].name;
+    return `<div class="song-seg${it.rep ? ' rep' : ''}" style="left:${pct(E.start + it.start)};width:${w(it.len)};background-color:${songColor(it.i)}" title="${esc((it.rep ? 'Repeat: ' : '') + name)}">${it.rep ? '↻ ' : ''}${esc(name)}</div>`;
+  }).join('');
+  if (o.whenOut !== 'repeat' && plan.short > 0.05)
+    h += `<div class="song-seg gap" style="left:${pct(E.start + plan.passEnd)};width:${w(plan.short)}">no music</div>`;
+  bar.innerHTML = h;
+}
+['musicVol', 'origVol', 'musicOffset', 'musicFade', 'musicXfade', 'musicOut'].forEach(id => $(id).addEventListener('input', () => layoutTimeline()));
+$('musicXfade').addEventListener('change', () => layoutTimeline());
+$('musicOut').addEventListener('change', () => layoutTimeline());
 $('musicFade').addEventListener('change', () => layoutTimeline());
 const slowSpeed = () => parseFloat($('slowSpeed').value);
 const speedLabel = s => ({ 0.75: '¾×', 0.5: '½×', 0.25: '¼×' })[s] || s + '×';
@@ -1779,7 +1886,8 @@ function layoutTimeline(){
   $('musicOpts').classList.toggle('hidden', !music);
   $('musicVolV').textContent = $('musicVol').value + '%';
   $('origVolV').textContent = +$('origVol').value ? $('origVol').value + '%' : 'Off';
-  $('musicName').textContent = MUS.buffer ? `${MUS.name} (${fmt(MUS.buffer.duration)})` : 'No music chosen';
+  renderSongs();
+  { const o = musicOpts(); renderSongBar(songPlan(len, o), o); }
   $('mCut').title = E.ix ? 'Remove the part between the handles and join the rest' : 'Not available for this recording';
   $('mSlow').title = E.ix ? 'Play the part between the handles in slow motion' : 'Not available for this recording';
   $('slowOpts').classList.toggle('hidden', !slow);
@@ -1788,13 +1896,30 @@ function layoutTimeline(){
     n.textContent = 'The sound in that part will be silent. The video itself isn’t changed.';
   } else if (music){
     $('edSummary').textContent = `Music over ${fmtP(E.start)} → ${fmtP(E.end)} (${fmtP(len)}) · length stays ${fmt(Math.round(E.dur))}`;
-    if (!MUS.buffer) n.textContent = 'Choose a music file (MP3, M4A, WAV, OGG or FLAC) to play over this part.';
+    if (!MUS.songs.length) n.textContent = 'Add one or more songs (MP3, M4A, WAV, OGG or FLAC). They play one after another over this part.';
     else {
-      const o = musicOpts(), loops = len > MUS.buffer.duration - o.offset;
-      n.textContent = `Plays “${MUS.name}” from ${fmt(o.offset)}${loops ? ' and repeats it, since this part is longer than the rest of the song' : ''}. `
+      const o = musicOpts(), plan = songPlan(len, o), many = MUS.songs.length > 1;
+      const songsTxt = many ? `Your ${MUS.songs.length} songs` : `\u201c${esc(MUS.songs[0].name)}\u201d`;
+      let cover;
+      if (plan.short > 0.5){
+        const firstRep = plan.items.find(it => it.rep);
+        const times = plan.passEnd > 0 ? len / plan.passEnd : 0;
+        cover = o.whenOut === 'repeat'
+          ? `<span class="warn">\u26a0 ${songsTxt} ${many ? 'add up to' : 'runs'} ${fmt(plan.passEnd)}, but this part is ${fmt(len)}, so the music repeats for the last ${fmt(plan.short)}`
+            + (firstRep ? ` (starting over with \u201c${esc(MUS.songs[firstRep.i].name)}\u201d${times >= 2.05 ? `; the list plays about ${times.toFixed(1)} times` : ''})` : '')
+            + `. Add another song to fill it.</span> `
+          : `<span class="warn">\u26a0 The music ends ${fmt(plan.passEnd)} into this part, leaving the last ${fmt(plan.short)} with no music. Add another song to fill it.</span> `;
+      } else {
+        const used = new Set(plan.items.map(it => it.i)), unused = MUS.songs.filter((x, i) => !used.has(i));
+        const extra = plan.passEnd - len;
+        cover = `\u2713 ${songsTxt} ${many ? 'cover' : 'covers'} this whole part`
+          + (extra > 1 ? `; the last song fades out ${fmt(extra)} before its end` : '')
+          + (unused.length ? ` (${unused.map(x => `\u201c${esc(x.name)}\u201d`).join(', ')} ${unused.length > 1 ? 'aren\u2019t' : 'isn\u2019t'} reached)` : '') + '. ';
+      }
+      n.innerHTML = cover
         + (!E.ix.audio ? 'This recording has no sound, so a sound track is added (silent outside this part). '
            : o.origVol > 0 ? `The original sound stays underneath at ${Math.round(o.origVol * 100)}%. ` : 'The original sound in this part is replaced. ')
-        + (o.fade ? 'Fades in and out over a second. ' : '') + 'The video itself isn’t changed.';
+        + (o.fade ? 'Fades in and out over a second. ' : '') + 'The video itself isn\u2019t changed.';
     }
   } else if (slow){
     const sp = slowSpeed(), snd = $('slowSound').value;
@@ -1895,7 +2020,7 @@ async function saveTrim(replace){
   const r = E.rec, token = E.token, mode = E.mode, cutMode = mode === 'cut';
   if (!r || E.end - E.start < 0.5) return;
   if (replace && !confirm('Replace the original with the edited version?\n\nThe parts you removed will be gone for good.')) return;
-  if (mode === 'music' && !MUS.buffer){ alert('Choose a music file first.'); return; }
+  if (mode === 'music' && !MUS.songs.length){ alert('Add a song first.'); return; }
   ev.pause(); E.preview = null; resetRate();
   let blob, mime = 'video/webm', thumbAt, newDur, marks, note = '';
   const oldMarks = r.marks || [];
@@ -1971,7 +2096,7 @@ async function saveTrim(replace){
   if (note) alert('Saved. ' + note);
 }
 
-function edAction(a){
+function edAction(a, btn){
   if (E.busy && a !== 'abort' && a !== 'close') return;
   switch (a){
     case 'close': closeEditor(); break;
@@ -1985,11 +2110,11 @@ function edAction(a){
         E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3), slow: { from: E.start, to: E.end, speed: 1, sound: 'mute' } };
         ev.currentTime = Math.max(0, E.start - 3);
       } else if (E.mode === 'music'){
-        if (!MUS.buffer){ alert('Choose a music file first.'); return; }
+        if (!MUS.songs.length){ alert('Add a song first.'); return; }
         const o = musicOpts();
         E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3),
-                      music: { from: E.start, to: E.end, vol: o.vol, origVol: o.origVol, offset: o.offset, fade: o.fade,
-                               fd: o.fade ? Math.min(1, (E.end - E.start) / 4) : 0.01 } };
+                      music: { from: E.start, to: E.end, vol: o.vol, origVol: o.origVol, fade: o.fade, songs: o.songs.slice(),
+                               plan: songPlan(E.end - E.start, o), fd: o.fade ? Math.min(1, (E.end - E.start) / 4) : 0.01 } };
         ev.currentTime = Math.max(0, E.start - 3);
       } else if (E.mode === 'slow'){ // a few seconds before, the slow part, a few seconds after
         E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3),
@@ -2010,13 +2135,19 @@ function edAction(a){
     case 'modeMute': setMode('mute'); break;
     case 'modeMusic': setMode('music'); break;
     case 'pickMusic': $('musicFile').click(); break;
+    case 'songUp': case 'songDown': case 'songDel': {
+      const i = +btn.dataset.i, L = MUS.songs;
+      if (a === 'songDel') L.splice(i, 1);
+      else { const j = a === 'songUp' ? i - 1 : i + 1; [L[i], L[j]] = [L[j], L[i]]; }
+      layoutTimeline(); break;
+    }
     case 'saveCopy': saveTrim(false); break;
     case 'replace': saveTrim(true); break;
   }
 }
 $('editor').addEventListener('click', e => {
   const b = e.target.closest('button');
-  if (b && b.dataset.e) edAction(b.dataset.e);
+  if (b && b.dataset.e) edAction(b.dataset.e, b);
 });
 ev.addEventListener('click', () => edAction('play'));
 ev.addEventListener('play', () => { $('edPlay').textContent = '⏸'; });
