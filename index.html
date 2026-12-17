@@ -100,7 +100,7 @@
   .tl-head{position:absolute;top:-7px;bottom:-7px;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 3px #000;pointer-events:none;z-index:3}
   .tl-mark{position:absolute;bottom:3px;width:3px;height:14px;margin-left:-1px;background:var(--accent);border-radius:1px;pointer-events:none;z-index:1}
   .ed-controls{margin-top:10px}
-  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;overflow:hidden}
   .seg button{border:0;border-radius:0;background:var(--panel2)}
   .seg button+button{border-left:1px solid var(--line)}
   .seg button.on{background:var(--accent);color:#fff;font-weight:600}
@@ -111,6 +111,15 @@
   .timeline.slow .tl-sel{background:rgba(79,140,255,.35);border-color:var(--accent)}
   .timeline.slow .tl-handle{background:var(--accent)}
   #slowOpts label{flex-direction:row;align-items:center;gap:6px}
+  .timeline.mute .tl-dim, .timeline.music .tl-dim{display:none}
+  .timeline.mute .tl-sel{background:repeating-linear-gradient(45deg,rgba(139,147,163,.6) 0 8px,rgba(139,147,163,.25) 8px 16px);border-color:var(--muted)}
+  .timeline.mute .tl-handle{background:var(--muted)}
+  .timeline.music .tl-sel{background:rgba(62,207,142,.32);border-color:var(--ok)}
+  .timeline.music .tl-handle{background:var(--ok)}
+  #musicOpts{gap:14px}
+  #musicOpts input[type=range]{width:130px}
+  #musicOffset{width:70px}
+  #musicName{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .note button{font-size:12px;padding:3px 8px;margin-left:4px}
   @media (max-width:600px){ main{padding:10px} section{padding:12px} }
 </style>
@@ -291,6 +300,8 @@
         <button data-e="modeKeep" id="mKeep" class="on" title="Keep only the part between the handles">Keep selection</button>
         <button data-e="modeCut" id="mCut" title="Remove the part between the handles and join the rest">Cut out selection</button>
         <button data-e="modeSlow" id="mSlow" title="Play the part between the handles in slow motion">Slow motion</button>
+        <button data-e="modeMute" id="mMute" title="Silence the sound between the handles">Mute</button>
+        <button data-e="modeMusic" id="mMusic" title="Replace the sound between the handles with music from a file">Music</button>
       </div>
       <button data-e="close">✕ Cancel</button>
     </div>
@@ -321,6 +332,15 @@
       <span class="spacer"></span>
       <span class="stat" id="edSummary"></span>
     </div>
+    <div class="row hidden" id="musicOpts" style="margin-top:10px">
+      <button data-e="pickMusic" id="musicPick">🎵 Choose music file…</button>
+      <span class="stat" id="musicName">No music chosen</span>
+      <label class="f">Music volume <span id="musicVolV">80%</span><input type="range" id="musicVol" min="0" max="100" value="80"></label>
+      <label class="f">Original sound underneath <span id="origVolV">Off</span><input type="range" id="origVol" min="0" max="100" value="0"></label>
+      <label class="f">Start song at <input type="text" id="musicOffset" value="0:00" title="Where in the song to start, e.g. 0:30"></label>
+      <label class="chk"><input type="checkbox" id="musicFade" checked> Fade in &amp; out</label>
+      <input type="file" id="musicFile" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.weba,.webm" class="hidden">
+    </div>
     <div class="row hidden" id="slowOpts" style="margin-top:10px">
       <label class="f">Speed
         <select id="slowSpeed">
@@ -347,7 +367,7 @@
 </div>
 
 <script>
-const BUILD_VERSION = '1.5.0';
+const BUILD_VERSION = '1.6.0';
 document.getElementById('ver').textContent = 'v' + BUILD_VERSION;
 
 const $ = id => document.getElementById(id);
@@ -835,7 +855,7 @@ async function indexWebM(blob, onProgress){
       if (h.id === EB.Info){
         await eachChild(R, h.dataStart, h.end, async c => { if (c.id === EB.TimecodeScale) ix.scale = await readUintEl(R, c); });
       } else if (h.id === EB.Tracks){
-        ix.tracks = [h.start, h.end];
+        ix.tracks = [h.start, h.end]; ix.tracksData = h.dataStart;
         await eachChild(R, h.dataStart, h.end, async te => {
           if (te.id !== EB.TrackEntry) return;
           let num = 0, type = 0, codec = '', priv = '';
@@ -936,7 +956,7 @@ async function joinWebM(pieces){
     const srcEnd = isFinite(to) ? to : rangeLast + Math.max(1, Math.round(33.3e6 / ix.scale));
     // a piece with no sound gets real silence, so the sound track has no holes
     let fill = [], fi = 0;
-    if (at && !ix.audio){ try { fill = await silenceBlocks(rix, outPos, Math.round((srcEnd - K) * k)); } catch (e){ console.warn(e); } }
+    if (at && !ix.audio){ try { fill = await silenceBlocks(opusInfo(rix).ch, scale, outPos, Math.round((srcEnd - K) * k)); } catch (e){ console.warn(e); } }
     let seenKey = !pv;
     for (const b of ix.blocks){
       if (b.t < K || b.t >= to) continue;
@@ -981,12 +1001,12 @@ function webmWriter(scale, vt){
     const head = cat([idB(EB.SimpleBlock), sizeB(4 + data.length)]);
     add(nt, false, false, head.length + 4 + data.length, rel => [head, new Uint8Array([0x80 | tr, (rel >> 8) & 0xFF, rel & 0xFF, 0x80]), data]);
   };
-  W.finish = (refBlob, rix) => {
+  W.finish = (refBlob, rix, tracksBytes) => {
     const clusters = W.clusters, last = W.last, frame = W.frame;
     if (!clusters.length) throw new Error('Nothing to keep in that range');
     const info = el(EB.Info, cat([elUint(EB.TimecodeScale, scale), elStr(EB.MuxingApp, 'ScreenDVR'),
                                   elStr(EB.WritingApp, 'ScreenDVR'), elFloat(EB.Duration, last + frame)]));
-    const tracksLen = rix.tracks[1] - rix.tracks[0];
+    const tracksLen = tracksBytes ? tracksBytes.length : rix.tracks[1] - rix.tracks[0];
     const heads = clusters.map(c => { const t = elUint(EB.Timecode, c.tc); return cat([idB(EB.Cluster), sizeB(t.length + c.len), t]); });
     const seek = (id, p) => el(EB.Seek, cat([el(EB.SeekID, idB(id)), elUint(EB.SeekPosition, p, 8)]));
     const seekHead = (pi, pt, pc) => el(EB.SeekHead, cat([seek(EB.Info, pi), seek(EB.Tracks, pt), seek(EB.Cues, pc)]));
@@ -1000,7 +1020,7 @@ function webmWriter(scale, vt){
     });
     const cues = el(EB.Cues, cat(cuePts));
     const parts = [refBlob.slice(0, rix.ebmlEnd), idB(EB.Segment), sizeB(p + cues.length),
-                   seekHead(posInfo, posTracks, p), info, refBlob.slice(rix.tracks[0], rix.tracks[1])];
+                   seekHead(posInfo, posTracks, p), info, tracksBytes || refBlob.slice(rix.tracks[0], rix.tracks[1])];
     clusters.forEach((c, i) => { parts.push(heads[i]); for (const x of c.parts) parts.push(x); });
     parts.push(cues);
     return { blob: new Blob(parts, { type: 'video/webm' }), seconds: (last + frame) * scale / 1e9 };
@@ -1008,38 +1028,68 @@ function webmWriter(scale, vt){
   return W;
 }
 
-/* ---------- Slow motion ----------
-   Video: every frame inside the section is kept and shown for longer (lossless).
-   Sound: that part is decoded, slowed down, and encoded again. */
+/* ---------- Section edits: slow motion, mute, music ----------
+   Video: every frame is copied as-is (inside a slow-motion section each one is shown longer).
+   Sound: the section's sound is replaced by newly encoded Opus — slowed, silent, or music. */
 async function slowWebM(blob, ix, A, Bt, speed, sound, onProgress){
-  const K = keyAtOrBefore(ix, 0), vt = ix.video, at = ix.audio;
-  const stretch = (Bt - A) * (1 / speed - 1);
-  const mapT = t => t < A ? t : t < Bt ? A + (t - A) / speed : t + stretch;
   let made = [], note = '';
-  if (at){
+  if (ix.audio){
     try { made = await slowAudio(blob, ix, A, Bt, speed, sound, onProgress); }
     catch (e){
       console.warn(e);
-      if (sound !== 'mute') note = 'The sound in the slow part was left out because this browser couldn’t process it (' + e.message + ').';
+      if (sound !== 'mute') note = 'The sound in the slow part was left out because this browser couldn\u2019t process it (' + e.message + ').';
     }
+  }
+  const out = await rebuildWebM(blob, ix, A, Bt, speed, made, false);
+  out.note = note;
+  return out;
+}
+
+// Rebuild the file: frames inside [A, Bt) re-timed by `speed`, and the sound there replaced by
+// `made` (encoded Opus blocks at output times). With addTrack, a recording without sound gets a
+// sound track (silent outside the section).
+async function rebuildWebM(blob, ix, A, Bt, speed, made, addTrack){
+  const K = keyAtOrBefore(ix, 0), vt = ix.video;
+  let at = ix.audio, tracksBytes = null;
+  const stretch = (Bt - A) * (1 / speed - 1);
+  const mapT = t => t < A ? t : t < Bt ? A + (t - A) / speed : t + stretch;
+  if (!at && addTrack){
+    const nt = await newAudioTrack(blob, ix);
+    at = nt.num; tracksBytes = nt.bytes;
+    let lastT = K;
+    for (const b of ix.blocks) if (b.t > lastT) lastT = b.t;
+    const frame = Math.max(1, Math.round(33.3e6 / ix.scale));
+    const endSec = Math.round(A + (Bt - A) / speed), endAll = Math.round(mapT(lastT + frame));
+    const before = await silenceBlocks(2, ix.scale, K, A - K);
+    const after = await silenceBlocks(2, ix.scale, endSec, endAll - endSec);
+    made = before.concat(made, after);
   }
   const W = webmWriter(ix.scale, vt);
   let mi = 0, seenKey = !vt;
   const flush = upTo => { while (mi < made.length && made[mi].t - K <= upTo){ W.bytes(at, made[mi].t - K, made[mi].data); mi++; } };
   for (const b of ix.blocks){
     if (b.t < K) continue;
-    const isV = b.track === vt, isA = b.track === at;
+    const isV = b.track === vt, isA = !!ix.audio && b.track === ix.audio;
     if (!isV && !isA) continue;
     if (isV && !seenKey){ if (!b.key) continue; seenKey = true; }
-    if (isA && b.t >= A && b.t < Bt) continue; // replaced by the slowed sound (or silence)
+    if (isA && b.t >= A && b.t < Bt) continue; // replaced by the new sound
     const nt = Math.round(mapT(b.t)) - K;
     flush(nt);
     W.copy(blob, b, b.track, nt, isV);
   }
   flush(Infinity);
-  const out = W.finish(blob, ix);
-  out.note = note;
-  return out;
+  return W.finish(blob, ix, tracksBytes);
+}
+
+// A stereo Opus track entry added next to the recording's existing tracks.
+async function newAudioTrack(blob, ix){
+  const num = Math.max(0, ...Object.keys(ix.trackInfo || {}).map(Number)) + 1;
+  if (num > 126) throw new Error('too many tracks');
+  const head = new Uint8Array([0x4F, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64, 1, 2, 0x38, 0x01, 0x80, 0xBB, 0, 0, 0, 0, 0]); // OpusHead
+  const entry = el(EB.TrackEntry, cat([elUint(EB.TrackNumber, num), elUint(0x73C5, 7700 + num), elUint(EB.TrackType, 2),
+    elStr(EB.CodecID, 'A_OPUS'), el(EB.CodecPrivate, head), el(0xE1, cat([elFloat(0xB5, 48000), elUint(0x9F, 2)]))]));
+  const old = new Uint8Array(await blob.slice(ix.tracksData, ix.tracks[1]).arrayBuffer());
+  return { num, bytes: el(EB.Tracks, cat([old, entry])) };
 }
 
 function opusInfo(ix){
@@ -1050,6 +1100,7 @@ function opusInfo(ix){
   return { head, ch: Math.min(2, head[9] || 2) };
 }
 async function encodeOpus(chans, ch){
+  if (!window.AudioEncoder) throw new Error('no audio processing support');
   const SR = 48000, made = [], outLen = chans[0].length;
   let failure = null;
   const enc = new AudioEncoder({
@@ -1070,24 +1121,22 @@ async function encodeOpus(chans, ch){
   return made;
 }
 // Encoded silence for [startTick, startTick + lenTicks) — so the sound track never has holes.
-async function silenceBlocks(ix, startTick, lenTicks){
-  const { ch } = opusInfo(ix), sc = ix.scale;
+async function silenceBlocks(ch, sc, startTick, lenTicks){
   const n = Math.round(lenTicks * sc / 1e9 * 48000);
   if (n <= 0) return [];
   const made = await encodeOpus([new Float32Array(n)], ch);
   return made.map(m => ({ t: startTick + Math.round(m.ts * 1000 / sc), data: m.data })).filter(m => m.t < startTick + lenTicks);
 }
 
-async function slowAudio(blob, ix, A, Bt, speed, mode, onProgress){
-  if (mode === 'mute') return silenceBlocks(ix, A, Math.round((Bt - A) / speed));
+// Decode the recording's sound for [A, Bt) into one Float32Array per channel (48 kHz).
+async function decodeSection(blob, ix, A, Bt){
   const { head, ch } = opusInfo(ix), SR = 48000, sc = ix.scale;
   const us = t => t * sc / 1000;
+  const len = Math.max(0, Math.round(us(Bt - A) * SR / 1e6));
   const pre = Math.round(80e6 / sc); // decoder warm-up before the section
   const src = ix.blocks.filter(b => b.track === ix.audio && b.t >= A - pre && b.t < Bt);
-  if (!src.length) return [];
+  if (!src.length) return { ch, chans: Array.from({ length: ch }, () => new Float32Array(len)) };
   if (src.some(b => b.g || b.lace)) throw new Error('unsupported sound layout');
-
-  // 1. decode
   const raw = await blob.slice(src[0].s, src[src.length - 1].e).arrayBuffer();
   const pcm = Array.from({ length: ch }, () => []);
   let firstTs = null, total = 0, failure = null;
@@ -1111,24 +1160,62 @@ async function slowAudio(blob, ix, A, Bt, speed, mode, onProgress){
   }
   await dec.flush(); dec.close();
   if (failure) throw failure;
-  if (onProgress) onProgress(0.4);
-  const flat = pcm.map(list => { const o = new Float32Array(total); let p = 0; for (const a of list){ o.set(a, p); p += a.length; } return o; });
-
-  // 2. slow it down
   const s0 = Math.max(0, Math.round((us(A) - firstTs) * SR / 1e6));
-  const len = Math.max(0, Math.min(total - s0, Math.round(us(Bt - A) * SR / 1e6)));
-  const section = flat.map(a => a.subarray(s0, s0 + len));
+  const chans = pcm.map(list => {
+    const flat = new Float32Array(total); let p = 0;
+    for (const a of list){ flat.set(a, p); p += a.length; }
+    const o = new Float32Array(len);
+    o.set(flat.subarray(s0, Math.min(total, s0 + len)));
+    return o;
+  });
+  return { ch, chans };
+}
+
+async function slowAudio(blob, ix, A, Bt, speed, mode, onProgress){
+  const sc = ix.scale;
+  if (mode === 'mute') return silenceBlocks(opusInfo(ix).ch, sc, A, Math.round((Bt - A) / speed));
+  const { ch, chans: section } = await decodeSection(blob, ix, A, Bt);
+  if (onProgress) onProgress(0.4);
   const slowed = mode === 'deep' ? resampleSlow(section, speed) : stretchSlow(section, speed);
   const outLen = slowed[0].length, fade = Math.min(480, outLen >> 2);
   for (const a of slowed) for (let i = 0; i < fade; i++){ const g = i / fade; a[i] *= g; a[outLen - 1 - i] *= g; }
   await yieldUI();
   if (onProgress) onProgress(0.7);
-
-  // 3. encode
   const made = await encodeOpus(slowed, ch);
   if (onProgress) onProgress(0.9);
   const endT = A + (Bt - A) / speed;
   return made.map(m => ({ t: A + Math.round(m.ts * 1000 / sc), data: m.data })).filter(m => m.t < endT);
+}
+
+// Music for [A, Bt): o = { buffer (48 kHz AudioBuffer), vol, origVol, offset (s), fade }.
+// The music repeats if the section is longer than the rest of the song. With fade on, music
+// fades in/out over up to 1 s while the original sound fades down/up (a crossfade).
+async function musicAudio(blob, ix, A, Bt, o, onProgress){
+  const sc = ix.scale, SR = 48000;
+  const ch = ix.audio ? opusInfo(ix).ch : 2;
+  const len = Math.max(0, Math.round((Bt - A) * sc / 1e9 * SR));
+  let orig = null;
+  if (ix.audio && (o.origVol > 0 || o.fade)) orig = (await decodeSection(blob, ix, A, Bt)).chans;
+  if (onProgress) onProgress(0.4);
+  const buf = o.buffer, mlen = buf.length, mch = buf.numberOfChannels;
+  const mdata = Array.from({ length: mch }, (_, c) => buf.getChannelData(c));
+  const start = Math.floor(o.offset * SR) % mlen;
+  const fadeN = Math.max(1, o.fade ? Math.min(SR, Math.floor(len / 4)) : Math.min(480, Math.floor(len / 4)));
+  const out = [];
+  for (let c = 0; c < ch; c++){
+    const m = mdata[Math.min(c, mch - 1)], og = orig && orig[Math.min(c, orig.length - 1)], a = new Float32Array(len);
+    for (let i = 0; i < len; i++){
+      const edge = Math.min(1, i / fadeN, (len - 1 - i) / fadeN); // 0 at the edges, 1 inside
+      let v = m[(start + i) % mlen] * o.vol * edge;
+      if (og) v += og[i] * (o.fade ? o.origVol + (1 - o.origVol) * (1 - edge) : o.origVol);
+      a[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+    }
+    out.push(a);
+    await yieldUI();
+  }
+  if (onProgress) onProgress(0.6);
+  const made = await encodeOpus(out, ch);
+  return made.map(m => ({ t: A + Math.round(m.ts * 1000 / sc), data: m.data })).filter(m => m.t < Bt);
 }
 
 // Slower and deeper, like a record played slow.
@@ -1509,6 +1596,7 @@ function snapEnd(){
 function snapSel(){ if (E.mode === 'cut') snapEnd(); else if (E.mode === 'keep') snapStart(); }
 function setMode(m){
   if (m !== 'keep' && !E.ix) return;
+  if (m === 'mute' && !E.ix.audio) return;
   E.mode = m;
   if (m !== 'keep' && E.start <= 0.05 && E.end >= E.dur - 0.05){ E.start = E.dur * 0.4; E.end = E.dur * 0.6; }
   snapSel();
@@ -1516,7 +1604,52 @@ function setMode(m){
   layoutTimeline();
 }
 
-function resetRate(){ ev.playbackRate = 1; ev.preservesPitch = true; ev.muted = false; }
+function resetRate(){ ev.playbackRate = 1; ev.preservesPitch = true; ev.muted = false; ev.volume = 1; stopMusicPreview(); }
+
+/* Music chosen for the Music mode (kept while the page is open) */
+const MUS = { name: '', buffer: null };
+function parseTime(v){
+  const parts = String(v || '').trim().split(':').map(x => parseFloat(x) || 0);
+  return Math.max(0, parts.reduce((s, x) => s * 60 + x, 0));
+}
+function musicOpts(){
+  return { buffer: MUS.buffer, vol: $('musicVol').value / 100, origVol: $('origVol').value / 100,
+           offset: MUS.buffer ? parseTime($('musicOffset').value) % MUS.buffer.duration : 0, fade: $('musicFade').checked };
+}
+function startMusicPreview(M){
+  stopMusicPreview();
+  if (!MUS.buffer) return;
+  const ctx = E.mctx || (E.mctx = new AudioContext());
+  ctx.resume();
+  const src = ctx.createBufferSource(), g = ctx.createGain();
+  src.buffer = MUS.buffer; src.loop = true;
+  src.connect(g).connect(ctx.destination);
+  const el = Math.max(0, ev.currentTime - M.from), rem = Math.max(0.05, M.to - ev.currentTime), now = ctx.currentTime;
+  g.gain.setValueAtTime(M.vol * Math.min(1, el / M.fd), now);
+  if (el < M.fd) g.gain.linearRampToValueAtTime(M.vol, now + (M.fd - el));
+  if (rem > M.fd) g.gain.setValueAtTime(M.vol, now + rem - M.fd);
+  g.gain.linearRampToValueAtTime(0, now + rem);
+  src.start(0, (M.offset + el) % MUS.buffer.duration);
+  E.musicNode = src;
+}
+function stopMusicPreview(){ if (E.musicNode){ try { E.musicNode.stop(); } catch (e){} E.musicNode = null; } }
+$('musicFile').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  $('musicName').textContent = 'Reading…';
+  try {
+    const ctx = new OfflineAudioContext(2, 48000, 48000); // decodes and converts to 48 kHz
+    MUS.buffer = await ctx.decodeAudioData(await f.arrayBuffer());
+    MUS.name = f.name;
+  } catch (err){
+    console.warn(err);
+    alert('Sorry, that file couldn\u2019t be read as music. MP3, M4A, WAV, OGG and FLAC files work.');
+  }
+  layoutTimeline();
+});
+['musicVol', 'origVol', 'musicOffset', 'musicFade'].forEach(id => $(id).addEventListener('input', () => layoutTimeline()));
+$('musicFade').addEventListener('change', () => layoutTimeline());
 const slowSpeed = () => parseFloat($('slowSpeed').value);
 const speedLabel = s => ({ 0.75: '¾×', 0.5: '½×', 0.25: '¼×' })[s] || s + '×';
 $('slowSpeed').addEventListener('change', () => layoutTimeline());
@@ -1589,10 +1722,19 @@ function edLoop(token){
   if (token !== E.token) return;
   const P = E.preview;
   if (P){
-    if (P.slow){ // play the marked part at the chosen speed
+    if (P.slow){ // play the marked part at the chosen speed (speed 1 + mute = the Mute mode)
       const inside = ev.currentTime >= P.slow.from && ev.currentTime < P.slow.to;
-      const rate = inside ? P.slow.speed : 1;
-      if (ev.playbackRate !== rate){ ev.playbackRate = rate; ev.preservesPitch = !(inside && P.slow.sound === 'deep'); ev.muted = inside && P.slow.sound === 'mute'; }
+      const rate = inside ? P.slow.speed : 1, pitch = !(inside && P.slow.sound === 'deep'), mute = inside && P.slow.sound === 'mute';
+      if (ev.playbackRate !== rate) ev.playbackRate = rate;
+      if (ev.preservesPitch !== pitch) ev.preservesPitch = pitch;
+      if (ev.muted !== mute) ev.muted = mute;
+    }
+    if (P.music){ // music over the marked part, original sound turned down
+      const M = P.music, t = ev.currentTime, inside = !ev.paused && t >= M.from && t < M.to;
+      if (inside && !E.musicNode) startMusicPreview(M);
+      else if (!inside && E.musicNode) stopMusicPreview();
+      const edge = inside ? Math.min(1, (t - M.from) / M.fd, (M.to - t) / M.fd) : 0;
+      ev.volume = Math.max(0, Math.min(1, inside ? (M.fade ? M.origVol + (1 - M.origVol) * (1 - edge) : M.origVol) : 1));
     }
     if (P.skipAt != null && ev.currentTime >= P.skipAt){ ev.currentTime = P.skipTo; P.skipAt = null; }
     else if (P.skipAt == null && (ev.currentTime >= P.stopAt || ev.ended)){ ev.pause(); E.preview = null; resetRate(); }
@@ -1610,13 +1752,34 @@ function layoutTimeline(){
   $('tlDimL').style.left = '0'; $('tlDimL').style.width = pct(E.start);
   $('tlDimR').style.left = pct(E.end); $('tlDimR').style.right = '0';
   const len = E.end - E.start, cut = E.mode === 'cut', slow = E.mode === 'slow', n = $('edNote');
-  tl.classList.toggle('cut', cut); tl.classList.toggle('slow', slow);
+  const mute = E.mode === 'mute', music = E.mode === 'music';
+  tl.classList.toggle('cut', cut); tl.classList.toggle('slow', slow); tl.classList.toggle('mute', mute); tl.classList.toggle('music', music);
   $('mKeep').classList.toggle('on', E.mode === 'keep'); $('mCut').classList.toggle('on', cut); $('mSlow').classList.toggle('on', slow);
-  $('mCut').disabled = $('mSlow').disabled = !E.ix;
+  $('mMute').classList.toggle('on', mute); $('mMusic').classList.toggle('on', music);
+  $('mCut').disabled = $('mSlow').disabled = $('mMusic').disabled = !E.ix;
+  $('mMute').disabled = !E.ix || !E.ix.audio;
+  $('mMute').title = !E.ix ? 'Not available for this recording' : !E.ix.audio ? 'This recording has no sound' : 'Silence the sound between the handles';
+  $('musicOpts').classList.toggle('hidden', !music);
+  $('musicVolV').textContent = $('musicVol').value + '%';
+  $('origVolV').textContent = +$('origVol').value ? $('origVol').value + '%' : 'Off';
+  $('musicName').textContent = MUS.buffer ? `${MUS.name} (${fmt(MUS.buffer.duration)})` : 'No music chosen';
   $('mCut').title = E.ix ? 'Remove the part between the handles and join the rest' : 'Not available for this recording';
   $('mSlow').title = E.ix ? 'Play the part between the handles in slow motion' : 'Not available for this recording';
   $('slowOpts').classList.toggle('hidden', !slow);
-  if (slow){
+  if (mute){
+    $('edSummary').textContent = `Mute ${fmtP(E.start)} → ${fmtP(E.end)} (${fmtP(len)}) · length stays ${fmt(Math.round(E.dur))}`;
+    n.textContent = 'The sound in that part will be silent. The video itself isn’t changed.';
+  } else if (music){
+    $('edSummary').textContent = `Music over ${fmtP(E.start)} → ${fmtP(E.end)} (${fmtP(len)}) · length stays ${fmt(Math.round(E.dur))}`;
+    if (!MUS.buffer) n.textContent = 'Choose a music file (MP3, M4A, WAV, OGG or FLAC) to play over this part.';
+    else {
+      const o = musicOpts(), loops = len > MUS.buffer.duration - o.offset;
+      n.textContent = `Plays “${MUS.name}” from ${fmt(o.offset)}${loops ? ' and repeats it, since this part is longer than the rest of the song' : ''}. `
+        + (!E.ix.audio ? 'This recording has no sound, so a sound track is added (silent outside this part). '
+           : o.origVol > 0 ? `The original sound stays underneath at ${Math.round(o.origVol * 100)}%. ` : 'The original sound in this part is replaced. ')
+        + (o.fade ? 'Fades in and out over a second. ' : '') + 'The video itself isn’t changed.';
+    }
+  } else if (slow){
     const sp = slowSpeed(), snd = $('slowSound').value;
     $('slowSound').disabled = !E.ix.audio;
     $('edSummary').textContent = `Slow motion ${fmtP(E.start)} → ${fmtP(E.end)} at ${speedLabel(sp)} · that part becomes ${fmtP(len / sp)} · new length ${fmt(Math.round(E.dur + len * (1 / sp - 1)))}`;
@@ -1715,11 +1878,24 @@ async function saveTrim(replace){
   const r = E.rec, token = E.token, mode = E.mode, cutMode = mode === 'cut';
   if (!r || E.end - E.start < 0.5) return;
   if (replace && !confirm('Replace the original with the edited version?\n\nThe parts you removed will be gone for good.')) return;
+  if (mode === 'music' && !MUS.buffer){ alert('Choose a music file first.'); return; }
   ev.pause(); E.preview = null; resetRate();
   let blob, mime = 'video/webm', thumbAt, newDur, marks, note = '';
   const oldMarks = r.marks || [];
   try {
-    if (mode === 'slow'){
+    if (mode === 'mute' || mode === 'music'){
+      const label = mode === 'mute' ? 'Muting…' : 'Adding music…', A = toTick(E.start), Bt = toTick(E.end);
+      setBusy(label, 0.1);
+      await yieldUI();
+      const made = mode === 'mute'
+        ? await silenceBlocks(opusInfo(E.ix).ch, E.ix.scale, A, Bt - A)
+        : await musicAudio(E.blob, E.ix, A, Bt, musicOpts(), f => setBusy(label, f));
+      setBusy(label, 0.9);
+      blob = (await rebuildWebM(E.blob, E.ix, A, Bt, 1, made, mode === 'music')).blob;
+      thumbAt = 0;
+      newDur = E.dur;
+      marks = oldMarks.slice();
+    } else if (mode === 'slow'){
       const sp = slowSpeed(), a = E.start, b = E.end, extra = (b - a) * (1 / sp - 1);
       setBusy('Making slow motion…', 0.1);
       await yieldUI();
@@ -1762,7 +1938,7 @@ async function saveTrim(replace){
     const thumb = await grabThumb(thumbAt);
     const id = 'r' + Date.now();
     await tx('chunks', 'readwrite', s => s.put({ recId: id, seq: 0, blob }));
-    await putRec({ id, title: replace ? r.title : r.title + ({ cut: ' (edited)', slow: ' (slow-mo)' }[mode] || ' (trimmed)'),
+    await putRec({ id, title: replace ? r.title : r.title + ({ cut: ' (edited)', slow: ' (slow-mo)', mute: ' (muted part)', music: ' (with music)' }[mode] || ' (trimmed)'),
       created: replace ? r.created : Date.now(), mime, bitrate: r.bitrate, durationMs: Math.round(newDur * 1000),
       size: blob.size, marks, status: 'complete', keep: replace ? !!r.keep : false, thumb: thumb || r.thumb || '' });
     if (replace) await deleteRec(r.id);
@@ -1788,7 +1964,17 @@ function edAction(a){
     case 'out': E.end = Math.min(E.dur, Math.max(ev.currentTime, E.start + 0.5)); snapSel(); layoutTimeline(); break;
     case 'preview':
       resetRate();
-      if (E.mode === 'slow'){ // a few seconds before, the slow part, a few seconds after
+      if (E.mode === 'mute'){
+        E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3), slow: { from: E.start, to: E.end, speed: 1, sound: 'mute' } };
+        ev.currentTime = Math.max(0, E.start - 3);
+      } else if (E.mode === 'music'){
+        if (!MUS.buffer){ alert('Choose a music file first.'); return; }
+        const o = musicOpts();
+        E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3),
+                      music: { from: E.start, to: E.end, vol: o.vol, origVol: o.origVol, offset: o.offset, fade: o.fade,
+                               fd: o.fade ? Math.min(1, (E.end - E.start) / 4) : 0.01 } };
+        ev.currentTime = Math.max(0, E.start - 3);
+      } else if (E.mode === 'slow'){ // a few seconds before, the slow part, a few seconds after
         E.preview = { skipAt: null, stopAt: Math.min(E.dur, E.end + 3),
                       slow: { from: E.start, to: E.end, speed: slowSpeed(), sound: $('slowSound').value } };
         ev.currentTime = Math.max(0, E.start - 3);
@@ -1804,6 +1990,9 @@ function edAction(a){
     case 'modeKeep': setMode('keep'); break;
     case 'modeCut': setMode('cut'); break;
     case 'modeSlow': setMode('slow'); break;
+    case 'modeMute': setMode('mute'); break;
+    case 'modeMusic': setMode('music'); break;
+    case 'pickMusic': $('musicFile').click(); break;
     case 'saveCopy': saveTrim(false); break;
     case 'replace': saveTrim(true); break;
   }

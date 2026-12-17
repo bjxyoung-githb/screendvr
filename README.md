@@ -12,6 +12,7 @@ A browser-based screen recorder that works like a TV DVR: record whatever is on 
 - Playback at 0.5×–2× speed
 - **Slow motion**: pick a section and play it at ¾×, ½× or ¼× speed inside an otherwise normal-speed video; sound slowed (normal or deeper pitch) or muted
 - **Import video / Fill screen**: bring in a video from your phone or computer (button or drag-and-drop) and optionally make a full-screen 16:9 version — the video stays sharp and undistorted in the middle with a blurred copy of itself filling the sides. Also available for existing recordings from the player.
+- **Mute / Music**: silence a section's sound, or replace it with music from a file (volume, fade in/out, song start point, optional original sound underneath). Recordings without sound get a sound track added.
 - **Merge**: join two or more recordings into one, in any order — instant and lossless
 - **Editor** with two modes — *Keep selection* (trim the ends) and *Cut out selection* (remove a middle section and join the rest). Drag start/end handles on a filmstrip timeline (or press I / O), preview, then save as a new copy or replace the original. Trims are instant and lossless; recordings made before v1.1.0 may need a short real-time re-record for an exact start.
 - Auto-stop timer and storage cap (oldest unpinned recordings removed first)
